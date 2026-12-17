@@ -1,9 +1,9 @@
 # © Heroku Your Profile
 # Compatible with Heroku Userbot / Hikka-style loader (AGPLv3)
 
+import html
 import io
 import logging
-import os
 import re
 from pathlib import Path
 
@@ -14,6 +14,94 @@ from .. import loader, main, utils
 logger = logging.getLogger(__name__)
 
 MAX_PROFILE_MEDIA_SIZE = 20 * 1024 * 1024
+
+
+def _inline_format(value):
+    """Convert a small, safe Markdown subset to Telegram HTML."""
+    value = html.escape(value, quote=False)
+    value = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", value)
+    value = re.sub(r"(?<!\*)\*([^*\n]+?)\*(?!\*)", r"<i>\1</i>", value)
+    value = re.sub(r"`([^`\n]+?)`", r"<code>\1</code>", value)
+    return value
+
+
+def _render_table(rows):
+    """Render a Markdown table as a compact monospace grid."""
+    cells = []
+    for row in rows:
+        parts = [part.strip() for part in row.strip().strip("|").split("|")]
+        if parts and all(re.fullmatch(r":?-{3,}:?", part) for part in parts):
+            continue
+        cells.append(parts)
+
+    if not cells:
+        return ""
+
+    columns = max(len(row) for row in cells)
+    widths = [3] * columns
+    for row in cells:
+        for index, cell in enumerate(row):
+            widths[index] = min(24, max(widths[index], len(cell)))
+
+    def fit(value, width):
+        value = value[:width]
+        return value + (" " * max(0, width - len(value)))
+
+    top = "┌" + "┬".join("─" * (width + 2) for width in widths) + "┐"
+    middle = "├" + "┼".join("─" * (width + 2) for width in widths) + "┤"
+    bottom = "└" + "┴".join("─" * (width + 2) for width in widths) + "┘"
+    output = [top]
+    for index, row in enumerate(cells):
+        row = row + [""] * (columns - len(row))
+        output.append("│ " + " │ ".join(fit(cell, widths[i]) for i, cell in enumerate(row)) + " │")
+        output.append(bottom if index == len(cells) - 1 else middle)
+    return "<pre>" + html.escape("\n".join(output)) + "</pre>"
+
+
+def _render_profile(source):
+    """Support headings, paragraphs, bullet/numbered lists, quotes and tables."""
+    lines = (source or "").splitlines()
+    output = []
+    index = 0
+
+    while index < len(lines):
+        line = lines[index]
+        stripped = line.strip()
+
+        if not stripped:
+            output.append("")
+            index += 1
+            continue
+
+        # Markdown table: | cell | cell |, optionally followed by |---|---|.
+        if stripped.startswith("|") and "|" in stripped[1:]:
+            table_rows = []
+            while index < len(lines) and lines[index].strip().startswith("|") and "|" in lines[index].strip()[1:]:
+                table_rows.append(lines[index].strip())
+                index += 1
+            output.append(_render_table(table_rows))
+            continue
+
+        if stripped == "---" or stripped == "***":
+            output.append("──────────────")
+        elif stripped.startswith("### "):
+            output.append("<b>" + _inline_format(stripped[4:]) + "</b>")
+        elif stripped.startswith("## "):
+            output.append("<b>" + _inline_format(stripped[3:]) + "</b>")
+        elif stripped.startswith("# "):
+            output.append("<b>" + _inline_format(stripped[2:]) + "</b>")
+        elif re.match(r"^[-*+]\s+", stripped):
+            output.append("• " + _inline_format(re.sub(r"^[-*+]\s+", "", stripped)))
+        elif re.match(r"^\d+[.)]\s+", stripped):
+            output.append(_inline_format(stripped))
+        elif stripped.startswith("> "):
+            output.append("│ " + _inline_format(stripped[2:]))
+        else:
+            output.append(_inline_format(line))
+        index += 1
+
+    rendered = "\n".join(output).strip()
+    return rendered or html.escape(source or "")
 
 
 @loader.tds
@@ -40,11 +128,9 @@ class YourProfileMod(loader.Module):
 
     @loader.command()
     async def setprofile(self, message: Message):
-        """[text] | Save your profile. Reply to a photo/video to attach it."""
+        """[text] | Save profile blocks. Reply to a photo/video to attach it."""
         text = utils.get_args_raw(message)
         reply = await message.get_reply_message()
-
-        # A media reply is optional; text can be supplied with or without it.
         media_message = reply if reply and reply.media else (
             message if getattr(message, "media", None) else None
         )
@@ -53,7 +139,9 @@ class YourProfileMod(loader.Module):
             await utils.answer(
                 message,
                 "Укажи текст профиля или ответь командой на фото/видео.\n"
-                "Пример: <code>.setprofile Привет! Это мой профиль.</code>",
+                "Можно использовать заголовки (#), таблицы Markdown, списки (-), "
+                "цитаты (>), разделители (---) и обычные абзацы.\n"
+                "Пример: <code>.setprofile # Мой профиль</code>",
             )
             return
 
@@ -81,7 +169,6 @@ class YourProfileMod(loader.Module):
                     else:
                         ext = ".jpg"
 
-                # Keep the extension predictable and never use a Telegram filename as a path.
                 if not re.fullmatch(r"\.[a-z0-9]{2,5}", ext):
                     ext = ".jpg"
 
@@ -106,15 +193,19 @@ class YourProfileMod(loader.Module):
 
         if text:
             self.set("profile_text", text)
-        elif not self.get("profile_text"):
+        elif self.get("profile_text") is None:
             self.set("profile_text", "")
 
-        await utils.answer(message, "✅ Профиль сохранён. Отправить его можно командой <code>.profile</code>.")
+        await utils.answer(
+            message,
+            "✅ Профиль сохранён. Отправить его можно командой <code>.profile</code>.",
+        )
 
     @loader.command()
     async def profile(self, message: Message):
-        """Send your saved profile."""
+        """Send your saved profile with formatted blocks."""
         text = self.get("profile_text", "") or ""
+        rendered = _render_profile(text) if text else ""
         media_path = self.get("media_path")
 
         if not text and not media_path:
@@ -127,8 +218,10 @@ class YourProfileMod(loader.Module):
                 if not path.is_file():
                     self.set("media_path", None)
                     self.set("media_name", None)
-                    if text:
-                        await utils.answer(message, text)
+                    if rendered:
+                        await self._client.send_message(
+                            message.peer_id, rendered, parse_mode="html", reply_to=message.id
+                        )
                     else:
                         await utils.answer(message, "Файл профиля не найден. Создай профиль заново.")
                     return
@@ -136,16 +229,26 @@ class YourProfileMod(loader.Module):
                 with path.open("rb") as file_obj:
                     media = io.BytesIO(file_obj.read())
                 media.name = self.get("media_name") or path.name
+
+                # Telegram media captions have a shorter limit; keep rich text as a
+                # separate message so tables and other blocks are not cut off.
                 await self._client.send_file(
                     message.peer_id,
                     media,
-                    caption=text or None,
                     reply_to=message.id,
                 )
+                if rendered:
+                    await self._client.send_message(
+                        message.peer_id, rendered, parse_mode="html"
+                    )
                 if message.out:
                     await message.delete()
             else:
-                await utils.answer(message, text)
+                await self._client.send_message(
+                    message.peer_id, rendered, parse_mode="html", reply_to=message.id
+                )
+                if message.out:
+                    await message.delete()
         except Exception:
             logger.exception("Failed to send saved profile")
             await utils.answer(message, "Не удалось отправить профиль. Подробности есть в журнале Heroku.")
