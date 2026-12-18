@@ -130,43 +130,87 @@ def scan_source(source, filename):
     return digest, status, findings
 
 
-def fetch_source_in_memory(url):
+def _validate_public_https_url(url):
     parsed = urlparse(url)
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError("Некорректный порт в ссылке.")
+
     if (
-        parsed.scheme != "https" or not parsed.hostname
+        parsed.scheme.lower() != "https" or not parsed.hostname
         or parsed.username or parsed.password
-        or parsed.port not in (None, 443)
+        or port not in (None, 443)
     ):
         raise ValueError("Разрешены только публичные HTTPS-ссылки на стандартном порту.")
 
-    # Reject local/private destinations. Redirects are disabled below.
-    addresses = socket.getaddrinfo(parsed.hostname, 443, 0, socket.SOCK_STREAM)
+    try:
+        addresses = socket.getaddrinfo(
+            parsed.hostname, 443, 0, socket.SOCK_STREAM
+        )
+    except socket.gaierror:
+        raise ValueError("Не удалось определить адрес сервера.")
     if not addresses:
         raise ValueError("Не удалось определить адрес сервера.")
+
     for address in addresses:
         ip = ipaddress.ip_address(address[4][0])
         if (
-            ip.is_private or ip.is_loopback or ip.is_link_local
-            or ip.is_reserved or ip.is_multicast or ip.is_unspecified
+            not ip.is_global or ip.is_private or ip.is_loopback
+            or ip.is_link_local or ip.is_reserved or ip.is_multicast
+            or ip.is_unspecified
         ):
             raise ValueError("Ссылка ведёт на локальный или непубличный адрес.")
+    return parsed
 
-    response = requests.get(
-        url,
-        timeout=(8, 15),
-        allow_redirects=False,
-        stream=True,
-        headers={"User-Agent": "Heroku-Static-Module-Scanner/1.0"},
-    )
+
+def fetch_source_in_memory(url):
+    # Follow a small number of HTTPS redirects manually. Each destination
+    # is validated before connecting, so redirects cannot target local hosts.
+    current_url = url
+    response = None
+    headers = {"User-Agent": "Heroku-Static-Module-Scanner/1.1"}
+    redirect_codes = {301, 302, 303, 307, 308}
+
+    for _ in range(6):
+        _validate_public_https_url(current_url)
+        response = requests.get(
+            current_url,
+            timeout=(8, 15),
+            allow_redirects=False,
+            stream=True,
+            headers=headers,
+        )
+        if response.status_code not in redirect_codes:
+            break
+
+        location = response.headers.get("Location")
+        response.close()
+        response = None
+        if not location:
+            raise ValueError("Сервер вернул перенаправление без адреса.")
+        from urllib.parse import urljoin
+        current_url = urljoin(current_url, location)
+    else:
+        raise ValueError("Слишком много перенаправлений (лимит — 5).")
+
     try:
-        if response.is_redirect:
-            raise ValueError("Перенаправления запрещены. Укажи конечную HTTPS-ссылку.")
         response.raise_for_status()
-        if "text/html" in response.headers.get("Content-Type", "").lower():
-            raise ValueError("Ссылка вернула HTML, а не исходный код Python.")
+        content_type = response.headers.get("Content-Type", "").lower()
+        if "text/html" in content_type:
+            raise ValueError(
+                "Ссылка вернула HTML-страницу, а не исходный код Python. "
+                "Для GitHub используй ссылку Raw."
+            )
         size = response.headers.get("Content-Length")
-        if size and int(size) > MAX_SOURCE_BYTES:
-            raise ValueError("Файл больше допустимого лимита 1 МБ.")
+        if size:
+            try:
+                if int(size) > MAX_SOURCE_BYTES:
+                    raise ValueError("Файл больше допустимого лимита 1 МБ.")
+            except ValueError as exc:
+                if "лимита" in str(exc):
+                    raise
+                # Ignore malformed Content-Length; streamed size is checked below.
 
         chunks = []
         total = 0
@@ -179,7 +223,8 @@ def fetch_source_in_memory(url):
             chunks.append(chunk)
         return b"".join(chunks).decode("utf-8-sig")
     finally:
-        response.close()
+        if response is not None:
+            response.close()
 
 
 @loader.tds
