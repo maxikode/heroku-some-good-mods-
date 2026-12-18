@@ -195,14 +195,14 @@ class TestModMod(loader.Module):
         if not url:
             await utils.answer(
                 message,
-                "Укажи прямую HTTPS-ссылку на Python-файл.\\n"
+                "Укажи прямую HTTPS-ссылку на Python-файл.\n"
                 "Пример: <code>.testmod https://example.com/module.py</code>",
             )
             return
 
         status_message = await utils.answer(
             message,
-            "🔎 Проверяю исходный код…\\n"
+            "🔎 Проверяю исходный код…\n"
             "Он будет прочитан только в память — без установки и запуска.",
         )
         try:
@@ -216,24 +216,24 @@ class TestModMod(loader.Module):
                 "NO_STATIC_FLAGS": "🟢 Известные подозрительные признаки не найдены",
             }
             icons = {"HIGH": "🔴", "MEDIUM": "🟠", "LOW": "🟡"}
-            details = "\\n".join(
+            details = "\n".join(
                 f"{icons.get(level, '⚪')} <b>{level}</b> · строка {line}: "
                 f"{utils.escape_html(description)}"
                 for level, _code, description, line in findings[:12]
             ) or "Срабатываний статического анализа нет."
 
             result = (
-                f"<b>Результат проверки</b>\\n"
-                f"<b>Файл:</b> <code>{utils.escape_html(filename)}</code>\\n"
-                f"<b>Статус:</b> {labels[status]}\\n"
-                f"<b>SHA-256:</b> <code>{digest}</code>\\n\\n"
-                f"{details}\\n\\n"
+                f"<b>Результат проверки</b>\n"
+                f"<b>Файл:</b> <code>{utils.escape_html(filename)}</code>\n"
+                f"<b>Статус:</b> {labels[status]}\n"
+                f"<b>SHA-256:</b> <code>{digest}</code>\n\n"
+                f"{details}\n\n"
                 "<i>Это статический анализ, а не полноценный антивирус. "
                 "Он не гарантирует обнаружение всех вредоносных действий. "
                 "Никакой код не запускался и не сохранялся на диск.</i>"
             )
             if len(findings) > 12:
-                result += f"\\nДополнительных находок: {len(findings) - 12}."
+                result += f"\nДополнительных находок: {len(findings) - 12}."
             await utils.answer(status_message, result)
         except (ValueError, UnicodeError) as exc:
             await utils.answer(
