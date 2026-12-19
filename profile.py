@@ -113,7 +113,7 @@ class YourProfileMod(loader.Module):
 
     async def _render_placeholders(self, template: str, started_ns: int) -> str:
         """Resolve registered Heroku placeholders and the built-in {ping} value."""
-        matches = set(re.findall(r"{(\\w+)}", template))
+        matches = set(re.findall(r"{(\w+)}", template))
         data = {}
 
         # HerokuInfo calculates {ping} itself; it is not part of the global
@@ -135,7 +135,7 @@ class YourProfileMod(loader.Module):
             # Keep unknown placeholders visible instead of raising KeyError.
             return match.group(0)
 
-        return re.sub(r"{(\\w+)}", replace, template)
+        return re.sub(r"{(\w+)}", replace, template)
 
     async def _send_rich(self, peer, markdown):
         """Try the native MTProto Rich Message method."""
@@ -156,21 +156,12 @@ class YourProfileMod(loader.Module):
         return await self._client(request)
 
     async def _send_profile_text(self, peer, text):
-        """Use Rich Messages if available; otherwise send ordinary text."""
-        try:
-            await self._send_rich(peer, text)
-            return True
-        except Exception:
-            logger.warning(
-                "Native Rich Message failed; using regular message fallback",
-                exc_info=True,
-            )
-
+        """Send the profile as a regular Telegram message for maximum compatibility."""
         try:
             await self._client.send_message(peer, text, parse_mode="md")
-            return False
+            return True
         except Exception:
-            logger.warning("Markdown fallback failed; sending unformatted text", exc_info=True)
+            logger.warning("Markdown send failed; retrying as plain text", exc_info=True)
 
         await self._client.send_message(peer, text, parse_mode=None)
         return False
@@ -208,8 +199,7 @@ class YourProfileMod(loader.Module):
             used_rich = True
             if template:
                 text = await self._render_placeholders(template, started_ns)
-                peer = await self._client.get_input_entity(message.peer_id)
-                used_rich = await self._send_profile_text(peer, text)
+                used_rich = await self._send_profile_text(message.peer_id, text)
                 sent_anything = True
 
             if not sent_anything:
@@ -226,8 +216,6 @@ class YourProfileMod(loader.Module):
                     "не поддерживаются текущей версией Heroku.",
                 )
 
-            if message.out:
-                await message.delete()
 
         except Exception as exc:
             logger.exception("Failed to send saved profile")
