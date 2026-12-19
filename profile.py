@@ -1,7 +1,8 @@
 # © Heroku Your Profile
-# Native Telegram Rich Messages over MTProto.
-# Compatible with Heroku Userbot using herokutl >= 2.2.2.
+# Send saved profiles using native Rich Messages when supported,
+# with a regular Telegram message fallback for older Heroku builds.
 
+import html
 import io
 import logging
 import secrets
@@ -18,7 +19,7 @@ MAX_PROFILE_MEDIA_SIZE = 20 * 1024 * 1024
 
 @loader.tds
 class YourProfileMod(loader.Module):
-    """Create, display and delete a native Telegram Rich Message profile."""
+    """Create, display and delete a Telegram profile."""
 
     strings = {"name": "YourProfile"}
 
@@ -40,7 +41,7 @@ class YourProfileMod(loader.Module):
 
     @loader.command()
     async def setprofile(self, message: Message):
-        """[rich Markdown] | Save a Rich Message profile. Reply to photo/video to attach it."""
+        """[text] | Save a profile. Reply to a photo/video to attach it."""
         text = utils.get_args_raw(message)
         reply = await message.get_reply_message()
         media_message = reply if reply and reply.media else (
@@ -50,11 +51,8 @@ class YourProfileMod(loader.Module):
         if not text and not media_message:
             await utils.answer(
                 message,
-                "Укажи содержимое профиля или ответь командой на фото/видео.\n\n"
-                "Поддерживается нативная разметка Telegram Rich Messages: заголовки, "
-                "таблицы с колонками, списки, цитаты, разделители и другие блоки.\n"
-                "Пример:\n<code>.setprofile # Мой профиль\n\n"
-                "| Имя | Город |\n|---|---|\n| Максим | Вена |</code>",
+                "Укажи текст профиля или ответь командой на фото/видео.\n\n"
+                "Пример:\n<code>.setprofile Мой профиль\nИмя: Максим\nГород: Вена</code>",
             )
             return
 
@@ -112,29 +110,46 @@ class YourProfileMod(loader.Module):
         )
 
     async def _send_rich(self, peer, markdown):
-        """Send an actual MTProto Rich Message, not a plain-text imitation."""
+        """Try the native MTProto Rich Message method."""
         from herokutl.tl import functions, types
 
         rich_constructor = getattr(types, "InputRichMessageMarkdown", None)
         send_request = getattr(functions.messages, "SendMessageRequest", None)
         if rich_constructor is None or send_request is None:
-            raise RuntimeError(
-                "Установленная herokutl не содержит MTProto Rich Messages. "
-                "Нужна версия 2.2.2 или новее."
-            )
+            raise RuntimeError("Эта версия herokutl не поддерживает Rich Messages")
 
-        rich_message = rich_constructor(markdown=markdown)
         request = send_request(
             peer=peer,
-            message="",
+            message=markdown or " ",
             random_id=secrets.randbits(63) or 1,
-            rich_message=rich_message,
+            no_webpage=True,
+            rich_message=rich_constructor(markdown=markdown),
         )
         return await self._client(request)
 
+    async def _send_profile_text(self, peer, text):
+        """Use Rich Messages if available; otherwise send ordinary text."""
+        try:
+            await self._send_rich(peer, text)
+            return True
+        except Exception:
+            logger.warning(
+                "Native Rich Message failed; using regular message fallback",
+                exc_info=True,
+            )
+
+        try:
+            await self._client.send_message(peer, text, parse_mode="md")
+            return False
+        except Exception:
+            logger.warning("Markdown fallback failed; sending unformatted text", exc_info=True)
+
+        await self._client.send_message(peer, text, parse_mode=None)
+        return False
+
     @loader.command()
     async def profile(self, message: Message):
-        """Send your saved profile as a native Telegram Rich Message."""
+        """Send your saved profile."""
         text = self.get("profile_text", "") or ""
         media_path = self.get("media_path")
 
@@ -146,6 +161,8 @@ class YourProfileMod(loader.Module):
             return
 
         try:
+            sent_anything = False
+
             if media_path:
                 path = Path(media_path)
                 if path.is_file():
@@ -153,32 +170,42 @@ class YourProfileMod(loader.Module):
                         media = io.BytesIO(file_obj.read())
                     media.name = self.get("media_name") or path.name
                     await self._client.send_file(message.peer_id, media)
+                    sent_anything = True
                 else:
                     self.set("media_path", None)
                     self.set("media_name", None)
+                    logger.warning("Saved profile media file is missing: %s", path)
 
+            used_rich = True
             if text:
                 peer = await self._client.get_input_entity(message.peer_id)
-                await self._send_rich(peer, text)
+                used_rich = await self._send_profile_text(peer, text)
+                sent_anything = True
+
+            if not sent_anything:
+                await utils.answer(
+                    message,
+                    "❌ Файл профиля не найден. Добавь фото или видео заново через .setprofile.",
+                )
+                return
+
+            if text and not used_rich:
+                await utils.answer(
+                    message,
+                    "ℹ️ Профиль отправлен обычным сообщением, потому что нативные Rich Messages "
+                    "не поддерживаются текущей версией Heroku.",
+                )
 
             if message.out:
                 await message.delete()
 
         except Exception as exc:
-            logger.exception("Failed to send native Rich Message profile")
-            error_text = str(exc)
-            if "RICH_MESSAGE_UNSUPPORTED" in error_text:
-                await utils.answer(
-                    message,
-                    "Telegram отклонил Rich Message для этого аккаунта. "
-                    "Проверь поддержку функции и наличие Telegram Premium.",
-                )
-            else:
-                await utils.answer(
-                    message,
-                    "Не удалось отправить Rich Message. "
-                    "Проверь версию herokutl (нужна 2.2.2+) и журнал Heroku.",
-                )
+            logger.exception("Failed to send saved profile")
+            await utils.answer(
+                message,
+                "❌ Не удалось отправить профиль. Ошибка: "
+                f"<code>{html.escape(str(exc)[:300])}</code>",
+            )
 
     @loader.command()
     async def delprofile(self, message: Message):
