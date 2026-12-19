@@ -68,7 +68,7 @@ class YourProfileMod(loader.Module):
             if not text and not media_message:
                 await self._reply(
                     message,
-                    "Укажи текст профиля или ответь командой на фото/видео.<br><br>"
+                    "Укажи текст профиля или ответь командой на фото/видео.\n\n"
                     "Пример: <code>.setprofile\nИмя: ...\nО себе: ...</code>",
                 )
                 return
