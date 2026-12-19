@@ -6,6 +6,8 @@ import html
 import io
 import logging
 import secrets
+import re
+import time
 from pathlib import Path
 
 from herokutl.tl.custom import Message
@@ -109,6 +111,32 @@ class YourProfileMod(loader.Module):
             "✅ Профиль сохранён. Отправить его можно командой <code>.profile</code>.",
         )
 
+    async def _render_placeholders(self, template: str, started_ns: int) -> str:
+        """Resolve registered Heroku placeholders and the built-in {ping} value."""
+        matches = set(re.findall(r"{(\\w+)}", template))
+        data = {}
+
+        # HerokuInfo calculates {ping} itself; it is not part of the global
+        # custom-placeholder registry, so handle it explicitly here.
+        if "ping" in matches:
+            data["ping"] = round((time.perf_counter_ns() - started_ns) / 1_000_000, 3)
+
+        # Other placeholders (for example {uptime}) are registered by loaded
+        # modules and resolved by Heroku's own placeholder manager.
+        try:
+            data = await utils.get_placeholders(data, template)
+        except Exception:
+            logger.exception("Failed to resolve registered Heroku placeholders")
+
+        def replace(match):
+            key = match.group(1)
+            if key in data:
+                return str(data[key])
+            # Keep unknown placeholders visible instead of raising KeyError.
+            return match.group(0)
+
+        return re.sub(r"{(\\w+)}", replace, template)
+
     async def _send_rich(self, peer, markdown):
         """Try the native MTProto Rich Message method."""
         from herokutl.tl import functions, types
@@ -150,10 +178,11 @@ class YourProfileMod(loader.Module):
     @loader.command()
     async def profile(self, message: Message):
         """Send your saved profile."""
-        text = self.get("profile_text", "") or ""
+        started_ns = time.perf_counter_ns()
+        template = self.get("profile_text", "") or ""
         media_path = self.get("media_path")
 
-        if not text and not media_path:
+        if not template and not media_path:
             await utils.answer(
                 message,
                 "У тебя ещё нет профиля. Создай его командой <code>.setprofile</code>.",
@@ -177,7 +206,8 @@ class YourProfileMod(loader.Module):
                     logger.warning("Saved profile media file is missing: %s", path)
 
             used_rich = True
-            if text:
+            if template:
+                text = await self._render_placeholders(template, started_ns)
                 peer = await self._client.get_input_entity(message.peer_id)
                 used_rich = await self._send_profile_text(peer, text)
                 sent_anything = True
@@ -189,7 +219,7 @@ class YourProfileMod(loader.Module):
                 )
                 return
 
-            if text and not used_rich:
+            if template and not used_rich:
                 await utils.answer(
                     message,
                     "ℹ️ Профиль отправлен обычным сообщением, потому что нативные Rich Messages "
