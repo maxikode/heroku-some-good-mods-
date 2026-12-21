@@ -36,15 +36,26 @@ class GIDCheckMod(loader.Module):
             raise ValueError("Некорректный username.")
         return username
 
-    def _classify(self, text: str) -> str:
+    def _classify(self, text: str, username: str) -> str:
         normalized = (text or "").casefold()
+        person = "@" + username
         if "репутация: мошенник" in normalized or "добавлен в скам-базу" in normalized:
-            return "❌ Этот человек находится в скам листе."
+            return "❌ Этот человек " + person + " находится в скам листе."
         if "репутация: надежный" in normalized or "репутация: надёжный" in normalized:
-            return "🟢 Этот человек надёжный в скам листе."
+            return "🟢 Этот человек " + person + " надёжный в скам листе."
         if "репутация: чист" in normalized:
-            return "🟠 Этот человек чист в скам листе."
-        return "⚪ Статус неизвестен: GID не вернул распознанный результат."
+            return "🟠 Этот человек " + person + " чист в скам листе."
+        return "⚪ Не удалось определить статус " + person + ": @gidbanbot не вернул распознанный результат."
+
+    async def _edit_command(self, message, text: str):
+        """Replace the original command message; fall back to a reply if editing is unavailable."""
+        try:
+            await message.edit(text, parse_mode=None, link_preview=False)
+            return True
+        except Exception:
+            logger.debug("Could not edit original .ssave command", exc_info=True)
+            await self._reply(message, text)
+            return False
 
     async def _query_gid(self, username: str) -> str:
         """Ask GID bot and return its first response."""
@@ -64,12 +75,12 @@ class GIDCheckMod(loader.Module):
     async def _check(self, username: str) -> str:
         try:
             answer = await self._query_gid(username)
-            return self._classify(answer)
+            return self._classify(answer, username)
         except asyncio.TimeoutError:
-            return "⚪ Статус неизвестен: @gidbanbot не ответил за отведённое время. Проверь, что бот запущен и доступен."
+            return "⚪ @" + username + ": @gidbanbot не ответил за отведённое время."
         except Exception as exc:
             logger.exception("GID lookup failed for @%s", username)
-            return "⚪ Не удалось получить ответ от @gidbanbot: " + str(exc)[:180]
+            return "⚪ @" + username + ": не удалось получить ответ от @gidbanbot: " + str(exc)[:150]
 
     @loader.command()
     async def ssave(self, message):
@@ -77,18 +88,12 @@ class GIDCheckMod(loader.Module):
         try:
             username = self._extract_username(utils.get_args_raw(message))
         except ValueError as exc:
-            await self._reply(message, str(exc))
+            await self._edit_command(message, str(exc))
             return
 
-        status = await self._reply(message, "🔎 Проверяю @" + username + " через @gidbanbot…")
+        await self._edit_command(message, "🔎 Проверяю @" + username + " через @gidbanbot…")
         result = await self._check(username)
-        if status:
-            try:
-                await status.edit(result, parse_mode=None)
-                return
-            except Exception:
-                logger.debug("Could not edit GID status message", exc_info=True)
-        await self._reply(message, result)
+        await self._edit_command(message, result)
 
     @loader.command()
     async def ssave_on(self, message):
