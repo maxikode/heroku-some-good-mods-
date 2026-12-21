@@ -5,8 +5,6 @@ import asyncio
 import logging
 import re
 
-from herokutl.tl.custom import Message
-
 from .. import loader, utils
 
 logger = logging.getLogger(__name__)
@@ -21,7 +19,7 @@ class GIDCheckMod(loader.Module):
 
     strings = {"name": "GIDCheck"}
 
-    async def _reply(self, message: Message, text: str):
+    async def _reply(self, message, text: str):
         try:
             return await message.respond(text, parse_mode=None, link_preview=False)
         except Exception:
@@ -74,7 +72,7 @@ class GIDCheckMod(loader.Module):
             return "⚪ Не удалось получить ответ от @gidbanbot: " + str(exc)[:180]
 
     @loader.command()
-    async def ssave(self, message: Message):
+    async def ssave(self, message):
         """@username | Check username in GID scam database."""
         try:
             username = self._extract_username(utils.get_args_raw(message))
@@ -93,7 +91,7 @@ class GIDCheckMod(loader.Module):
         await self._reply(message, result)
 
     @loader.command()
-    async def ssave_on(self, message: Message):
+    async def ssave_on(self, message):
         """Enable checks for private chats that appear after activation."""
         existing = set()
         try:
@@ -119,13 +117,13 @@ class GIDCheckMod(loader.Module):
         )
 
     @loader.command()
-    async def ssave_off(self, message: Message):
+    async def ssave_off(self, message):
         """Disable automatic checks for new private chats."""
         self.set("ssave_enabled", False)
         await self._reply(message, "⏹ Автопроверка новых чатов выключена.")
 
     @loader.watcher("in", "only_pm", "no_commands")
-    async def ssave_new_chat_watcher(self, message: Message):
+    async def ssave_new_chat_watcher(self, message):
         """Check the sender only when a previously unseen private dialog appears."""
         if not self.get("ssave_enabled", False):
             return
