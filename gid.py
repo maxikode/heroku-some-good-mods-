@@ -19,6 +19,36 @@ class GIDCheckMod(loader.Module):
 
     strings = {"name": "GIDCheck"}
 
+    def __init__(self):
+        self.config = loader.ModuleConfig(
+            loader.ConfigValue(
+                "scam_emoji",
+                "🔴",
+                "Эмодзи для пользователя, отмеченного как мошенник. Можно указать обычный эмодзи или числовой ID Premium-эмодзи.",
+                validator=loader.validators.String(),
+            ),
+            loader.ConfigValue(
+                "clean_emoji",
+                "🟠",
+                "Эмодзи для пользователя с чистой репутацией.",
+                validator=loader.validators.String(),
+            ),
+            loader.ConfigValue(
+                "trusted_emoji",
+                "🟢",
+                "Эмодзи для пользователя с надёжной репутацией.",
+                validator=loader.validators.String(),
+            ),
+        )
+
+    def _emoji_markup(self, option: str, fallback: str) -> str:
+        value = str(self.config[option] or fallback).strip()
+        # A numeric custom-emoji document ID is supported by Telegram HTML.
+        if value.isdigit():
+            return f'<tg-emoji emoji-id="{value}">{fallback}</tg-emoji>'
+        # Keep user-supplied ordinary emoji as plain Unicode text.
+        return utils.escape_html(value)
+
     async def _reply(self, message, text: str):
         try:
             return await message.respond(text, parse_mode=None, link_preview=False)
@@ -40,17 +70,20 @@ class GIDCheckMod(loader.Module):
         normalized = (text or "").casefold()
         person = "@" + username
         if "репутация: мошенник" in normalized or "добавлен в скам-базу" in normalized:
-            return "❌ Этот человек " + person + " находится в скам листе."
+            emoji = self._emoji_markup("scam_emoji", "🔴")
+            return emoji + " Этот человек " + person + " находится в скам листе."
         if "репутация: надежный" in normalized or "репутация: надёжный" in normalized:
-            return "🟢 Этот человек " + person + " надёжный в скам листе."
+            emoji = self._emoji_markup("trusted_emoji", "🟢")
+            return emoji + " Этот человек " + person + " надёжный в скам листе."
         if "репутация: чист" in normalized:
-            return "🟠 Этот человек " + person + " чист в скам листе."
+            emoji = self._emoji_markup("clean_emoji", "🟠")
+            return emoji + " Этот человек " + person + " чист в скам листе."
         return "⚪ Не удалось определить статус " + person + ": @gidbanbot не вернул распознанный результат."
 
     async def _edit_command(self, message, text: str):
         """Replace the original command message; fall back to a reply if editing is unavailable."""
         try:
-            await message.edit(text, parse_mode=None, link_preview=False)
+            await message.edit(text, parse_mode="html", link_preview=False)
             return True
         except Exception:
             logger.debug("Could not edit original .ssave command", exc_info=True)
@@ -168,7 +201,7 @@ class GIDCheckMod(loader.Module):
             await self._client.send_message(
                 "me",
                 "🔎 Проверка нового личного чата: " + display + "\n" + result,
-                parse_mode=None,
+                parse_mode="html",
             )
         except Exception:
             logger.exception("Automatic GID check failed for new private chat %s", chat_id)
