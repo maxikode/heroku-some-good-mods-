@@ -54,8 +54,14 @@ class GIDCheckMod(loader.Module):
             BOT_USERNAME, timeout=REQUEST_TIMEOUT
         ) as conv:
             await conv.send_message("@" + username)
-            response = await conv.get_response()
-            return getattr(response, "raw_text", None) or getattr(response, "message", "") or ""
+            # Ignore intermediate bot prompts/status messages; wait for a reputation result.
+            for _ in range(5):
+                response = await conv.get_response()
+                answer = getattr(response, "raw_text", None) or getattr(response, "message", "") or ""
+                lowered = answer.casefold()
+                if "репутация:" in lowered:
+                    return answer
+            return answer
 
     async def _check(self, username: str) -> str:
         try:
