@@ -24,19 +24,19 @@ class GIDCheckMod(loader.Module):
             loader.ConfigValue(
                 "scam_emoji",
                 "🔴",
-                "Эмодзи для пользователя, отмеченного как мошенник. Можно указать обычный эмодзи или числовой ID Premium-эмодзи.",
+                "Обычный эмодзи или ID Premium-эмодзи. Для установки Premium-эмодзи ответь командой .ssave_emoji scam на сообщение с нужным эмодзи.",
                 validator=loader.validators.String(),
             ),
             loader.ConfigValue(
                 "clean_emoji",
                 "🟠",
-                "Эмодзи для пользователя с чистой репутацией.",
+                "Обычный эмодзи или ID Premium-эмодзи. Для установки Premium-эмодзи ответь командой .ssave_emoji clean на сообщение с нужным эмодзи.",
                 validator=loader.validators.String(),
             ),
             loader.ConfigValue(
                 "trusted_emoji",
                 "🟢",
-                "Эмодзи для пользователя с надёжной репутацией.",
+                "Обычный эмодзи или ID Premium-эмодзи. Для установки Premium-эмодзи ответь командой .ssave_emoji trusted на сообщение с нужным эмодзи.",
                 validator=loader.validators.String(),
             ),
         )
@@ -48,6 +48,48 @@ class GIDCheckMod(loader.Module):
             return f'<tg-emoji emoji-id="{value}">{fallback}</tg-emoji>'
         # Keep user-supplied ordinary emoji as plain Unicode text.
         return utils.escape_html(value)
+
+    @loader.command()
+    async def ssave_emoji(self, message):
+        """[scam|clean|trusted] Reply to a message containing one Premium emoji to set it."""
+        args = utils.get_args_raw(message).strip().lower()
+        options = {
+            "scam": ("scam_emoji", "🔴"),
+            "clean": ("clean_emoji", "🟠"),
+            "trusted": ("trusted_emoji", "🟢"),
+        }
+        if args not in options:
+            await self._reply(
+                message,
+                "Использование: ответь командой .ssave_emoji scam|clean|trusted "
+                "на сообщение, в котором находится нужный Premium-эмодзи.",
+            )
+            return
+
+        try:
+            replied = await message.get_reply_message()
+        except Exception:
+            replied = None
+        if not replied:
+            await self._reply(message, "❌ Нужно ответить этой командой на сообщение с Premium-эмодзи.")
+            return
+
+        entities = getattr(replied, "entities", None) or []
+        custom = next(
+            (entity for entity in entities if type(entity).__name__ == "MessageEntityCustomEmoji"),
+            None,
+        )
+        if custom is None:
+            await self._reply(message, "❌ В сообщении не найден Premium-эмодзи. Отправь эмодзи отдельным сообщением и ответь на него.")
+            return
+
+        option, fallback = options[args]
+        self.config[option] = str(custom.document_id)
+        await self._reply(
+            message,
+            "✅ Premium-эмодзи сохранён для статуса " + args
+            + ": " + self._emoji_markup(option, fallback),
+        )
 
     async def _reply(self, message, text: str):
         try:
