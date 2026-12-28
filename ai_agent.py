@@ -446,11 +446,11 @@ class AIAgentMod(loader.Module):
     async def _reply_ai_card(self, message, prompt, answer):
         """Show the prompt and model answer in two native expandable Telegram blocks."""
         card = (
-            "<b>ai agent</b>\\n\\n"
-            "<blockquote expandable><b>запрос</b>\\n\\n"
+            "<b>ai agent</b>\n\n"
+            "<blockquote expandable><b>запрос</b>\n\n"
             + html.escape(str(prompt)[:5000])
-            + "</blockquote>\\n"
-            "<blockquote expandable><b>ответ нейросети</b>\\n\\n"
+            + "</blockquote>\n"
+            "<blockquote expandable><b>ответ нейросети</b>\n\n"
             + html.escape(str(answer)[:7000])
             + "</blockquote>"
         )
@@ -466,9 +466,9 @@ class AIAgentMod(loader.Module):
             logger.exception("Could not render expandable AI answer")
             # Fallback still keeps the content readable if Rich Messages fail.
             fallback = (
-                "<b>ai agent</b>\\n"
-                "<b>запрос:</b>\\n" + html.escape(str(prompt)[:2500])
-                + "\\n\\n<b>ответ нейросети:</b>\\n"
+                "<b>ai agent</b>\n"
+                "<b>запрос:</b>\n" + html.escape(str(prompt)[:2500])
+                + "\n\n<b>ответ нейросети:</b>\n"
                 + html.escape(str(answer)[:3500])
             )
             return await self._reply(message, fallback)
@@ -497,12 +497,12 @@ class AIAgentMod(loader.Module):
                     raise ValueError("Срок подтверждения истёк.")
                 self.set("pending_action", None)
                 result = await self._execute_pending(pending)
-                await self._reply(message, "✅ <b>Готово</b>\\n" + html.escape(result))
+                await self._reply(message, "✅ <b>Готово</b>\n" + html.escape(result))
             except Exception as exc:
                 self.set("pending_action", None)
                 await self._reply(
                     message,
-                    "❌ <b>Не удалось выполнить действие</b>\\n<code>"
+                    "❌ <b>Не удалось выполнить действие</b>\n<code>"
                     + html.escape(str(exc)[:300]) + "</code>"
                 )
             return
@@ -544,7 +544,7 @@ class AIAgentMod(loader.Module):
                     raise ValueError("ИИ не указал название канала.")
                 summary = "Создать канал <b>" + html.escape(pending["title"]) + "</b>?"
                 if pending["about"]:
-                    summary += "\\nОписание: " + html.escape(pending["about"])
+                    summary += "\nОписание: " + html.escape(pending["about"])
             elif action == "create_group":
                 pending["title"] = str(plan.get("title", "")).strip()[:128]
                 members = plan.get("members", [])
@@ -556,7 +556,7 @@ class AIAgentMod(loader.Module):
                 if not pending["members"]:
                     raise ValueError("Не удалось определить участников группы.")
                 summary = (
-                    "Создать группу <b>" + html.escape(pending["title"]) + "</b>?\\n"
+                    "Создать группу <b>" + html.escape(pending["title"]) + "</b>?\n"
                     "Участники: " + html.escape(", ".join(pending["members"]))
                 )
             else:
@@ -565,7 +565,7 @@ class AIAgentMod(loader.Module):
                 if not pending["recipient"] or not pending["text"]:
                     raise ValueError("Для отправки нужны получатель и текст.")
                 summary = (
-                    "Отправить сообщение <b>" + html.escape(pending["recipient"]) + "</b>?\\n"
+                    "Отправить сообщение <b>" + html.escape(pending["recipient"]) + "</b>?\n"
                     "<blockquote>" + html.escape(pending["text"][:1000]) + "</blockquote>"
                 )
 
@@ -575,5 +575,5 @@ class AIAgentMod(loader.Module):
             logger.exception("AI request failed")
             await self._reply(
                 status or message,
-                "❌ <b>Ошибка</b>\\n<code>" + html.escape(str(exc)[:350]) + "</code>"
+                "❌ <b>Ошибка</b>\n<code>" + html.escape(str(exc)[:350]) + "</code>"
             )
