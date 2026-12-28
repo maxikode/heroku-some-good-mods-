@@ -88,11 +88,16 @@ class AIAgentMod(loader.Module):
         return self.heroku_commands
 
     async def _reply(self, message: Message, text: str):
+        """Replace the command message with its result instead of sending a new message."""
         try:
-            return await message.respond(text, parse_mode="html", link_preview=False)
+            return await message.edit(text, parse_mode="html", link_preview=False)
         except Exception:
-            logger.warning("HTML reply failed", exc_info=True)
-            return await message.respond(text, parse_mode=None, link_preview=False)
+            logger.warning("HTML message edit failed; retrying without parse mode", exc_info=True)
+            try:
+                return await message.edit(text, parse_mode=None, link_preview=False)
+            except Exception:
+                logger.exception("Could not edit command message")
+                return None
 
     def _provider_key(self):
         return self.get("provider", "1")
