@@ -1,5 +1,9 @@
 # © Heroku AI Agent
-"""AI assistant for Heroku Userbot. Account actions are confirmation-gated."""
+"""AI assistant for Heroku Userbot.
+
+Supported providers use OpenAI-compatible chat-completions APIs.
+Account actions are deliberately allow-listed and confirmation-gated.
+"""
 
 import html
 import json
@@ -12,20 +16,60 @@ from telethon.tl.functions.channels import CreateChannelRequest
 from .. import loader, utils
 
 logger = logging.getLogger(__name__)
-API_URL = "https://openrouter.ai/api/v1/chat/completions"
 PENDING_TTL = 300
-MODELS = {
-    "1": ("GPT-4.1 mini", "openai/gpt-4.1-mini"),
-    "2": ("Gemini 2.5 Flash", "google/gemini-2.5-flash"),
-    "3": ("DeepSeek Chat", "deepseek/deepseek-chat"),
-    "4": ("Llama 4 Maverick", "meta-llama/llama-4-maverick"),
-    "5": ("Claude Sonnet 4", "anthropic/claude-sonnet-4"),
+MEMORY_TURNS = 8
+
+PROVIDERS = {
+    "1": {
+        "name": "OpenRouter",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "models": {
+            "1": ("GPT-4.1 mini", "openai/gpt-4.1-mini"),
+            "2": ("Gemini 2.5 Flash", "google/gemini-2.5-flash"),
+            "3": ("DeepSeek Chat", "deepseek/deepseek-chat"),
+            "4": ("Llama 4 Maverick", "meta-llama/llama-4-maverick"),
+            "5": ("Claude Sonnet 4", "anthropic/claude-sonnet-4"),
+        },
+    },
+    "2": {
+        "name": "OpenAI",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "models": {
+            "1": ("GPT-4.1 mini", "gpt-4.1-mini"),
+            "2": ("GPT-4.1 nano", "gpt-4.1-nano"),
+            "3": ("GPT-4o mini", "gpt-4o-mini"),
+        },
+    },
+    "3": {
+        "name": "Google Gemini",
+        "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        "models": {
+            "1": ("Gemini 2.5 Flash", "gemini-2.5-flash"),
+            "2": ("Gemini 2.5 Pro", "gemini-2.5-pro"),
+        },
+    },
+    "4": {
+        "name": "Groq",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "models": {
+            "1": ("Llama 3.3 70B", "llama-3.3-70b-versatile"),
+            "2": ("GPT OSS 20B", "openai/gpt-oss-20b"),
+        },
+    },
+    "5": {
+        "name": "DeepSeek",
+        "url": "https://api.deepseek.com/chat/completions",
+        "models": {
+            "1": ("DeepSeek Chat", "deepseek-chat"),
+            "2": ("DeepSeek Reasoner", "deepseek-reasoner"),
+        },
+    },
 }
 
 
 @loader.tds
 class AIAgentMod(loader.Module):
-    """AI chat with a limited set of safe Telegram actions."""
+    """AI chat with bounded, explicit Telegram account actions."""
 
     strings = {"name": "AIAgent"}
 
@@ -36,38 +80,84 @@ class AIAgentMod(loader.Module):
             logger.warning("HTML reply failed", exc_info=True)
             return await message.respond(text, parse_mode=None, link_preview=False)
 
+    def _provider_key(self):
+        return self.get("provider", "1")
+
+    def _provider(self):
+        return PROVIDERS.get(self._provider_key(), PROVIDERS["1"])
+
     def _model(self):
-        return self.get("model", MODELS["1"][1])
+        provider = self._provider()
+        return self.get("model", next(iter(provider["models"].values()))[1])
+
+    def _api_key(self):
+        try:
+            keys = json.loads(self.get("api_keys", "{}") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            keys = {}
+        return keys.get(self._provider_key())
+
+    def _save_api_key(self, key):
+        try:
+            keys = json.loads(self.get("api_keys", "{}") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            keys = {}
+        keys[self._provider_key()] = key
+        self.set("api_keys", json.dumps(keys))
+
+    def _history(self):
+        try:
+            history = json.loads(self.get("chat_history", "[]") or "[]")
+            return history if isinstance(history, list) else []
+        except (TypeError, json.JSONDecodeError):
+            return []
+
+    def _save_history(self, history):
+        self.set("chat_history", json.dumps(history[-MEMORY_TURNS * 2:], ensure_ascii=False))
 
     async def _ask(self, prompt):
-        key = self.get("api_key")
+        key = self._api_key()
         if not key:
-            raise RuntimeError("Сначала подключи ключ через .key [API_KEY].")
+            raise RuntimeError(
+                "Для выбранного провайдера нет ключа. Используй .key [API_KEY]."
+            )
+        provider = self._provider()
         system = (
-            "Ты помощник Telegram userbot. Отвечай по-русски. Верни один JSON-объект. "
-            'Обычный ответ: {"action":"answer","text":"ответ"}. '
-            'Только если пользователь явно просит создать Telegram-канал: '
+            "Ты помощник Telegram userbot. Отвечай по-русски. "
+            "Учитывай историю диалога. Верни один JSON-объект. "
+            '{"action":"answer","text":"ответ"} — обычный ответ. '
+            'Если пользователь явно просит создать Telegram-канал, верни '
             '{"action":"create_channel","title":"название","about":"описание"}. '
-            "Не заявляй, что действие уже выполнено. Другие действия не поддерживаются."
+            "Не утверждай, что действие уже выполнено. Другие действия не поддерживаются. "
+            "Не запрашивай пароли, коды входа или секретные ключи."
         )
-        payload = {"model": self._model(), "temperature": 0.3, "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": prompt[:6000]},
-        ]}
-        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json",
-                   "HTTP-Referer": "https://github.com/maxikode/heroku-some-good-mods-",
-                   "X-Title": "Heroku AI Agent"}
-        timeout = aiohttp.ClientTimeout(total=45)
+        messages = [{"role": "system", "content": system}]
+        messages.extend(self._history())
+        messages.append({"role": "user", "content": prompt[:6000]})
+        payload = {
+            "model": self._model(),
+            "temperature": 0.3,
+            "messages": messages,
+        }
+        headers = {
+            "Authorization": "Bearer " + key,
+            "Content-Type": "application/json",
+            "X-Title": "Heroku AI Agent",
+        }
+        if self._provider_key() == "1":
+            headers["HTTP-Referer"] = "https://github.com/maxikode/heroku-some-good-mods-"
+        timeout = aiohttp.ClientTimeout(total=60)
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(API_URL, headers=headers, json=payload) as response:
+            async with session.post(provider["url"], headers=headers, json=payload) as response:
                 body = await response.text()
                 if response.status >= 400:
-                    raise RuntimeError(f"OpenRouter HTTP {response.status}: {body[:350]}")
+                    raise RuntimeError(f"{provider['name']} HTTP {response.status}: {body[:350]}")
                 data = json.loads(body)
         try:
-            return data["choices"][0]["message"]["content"]
+            answer = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise RuntimeError("Пустой или некорректный ответ модели.") from exc
+        return answer
 
     def _parse(self, raw):
         raw = (raw or "").strip()
@@ -85,68 +175,126 @@ class AIAgentMod(loader.Module):
             return {"action": "answer", "text": raw[:3500]}
 
     @loader.command()
+    async def provider(self, message: Message):
+        """[number] | Select API provider."""
+        choice = utils.get_args_raw(message).strip()
+        if not choice:
+            rows = ["🌐 <b>Провайдеры</b>"]
+            for number, item in PROVIDERS.items():
+                mark = " ✓" if number == self._provider_key() else ""
+                rows.append(f"<code>{number}</code>. {html.escape(item['name'])}{mark}")
+            rows.append("Выбрать: <code>.provider 1</code>")
+            await self._reply(message, "\n".join(rows))
+            return
+        if choice not in PROVIDERS:
+            await self._reply(message, "Нет такого провайдера. Используй <code>.provider</code>.")
+            return
+        self.set("provider", choice)
+        first_model = next(iter(PROVIDERS[choice]["models"].values()))[1]
+        self.set("model", first_model)
+        await self._reply(
+            message,
+            f"✅ Провайдер: <b>{html.escape(PROVIDERS[choice]['name'])}</b>. "
+            "Теперь добавь ключ этого провайдера командой <code>.key [API_KEY]</code>."
+        )
+
+    @loader.command()
     async def key(self, message: Message):
-        """[API_KEY] | Save OpenRouter key."""
+        """[API_KEY] | Save key for currently selected provider."""
         key = utils.get_args_raw(message).strip()
         if not key:
-            await self._reply(message, "Использование: <code>.key [OpenRouter API_KEY]</code>")
+            await self._reply(
+                message,
+                "Использование: <code>.key [API_KEY]</code>\n"
+                f"Текущий провайдер: <b>{html.escape(self._provider()['name'])}</b>."
+            )
             return
         if len(key) < 12 or any(c.isspace() for c in key):
             await self._reply(message, "❌ Некорректный формат ключа.")
             return
-        self.set("api_key", key)
+        self._save_api_key(key)
         try:
-            await message.edit("🔐 API-ключ сохранён. Его значение не отображается.")
+            await message.edit("🔐 API-ключ сохранён для выбранного провайдера. Значение скрыто.")
         except Exception:
             await self._reply(message, "Ключ сохранён. Удали исходное сообщение с ключом вручную.")
 
     @loader.command()
     async def moduls(self, message: Message):
-        """Show or choose an AI model: .moduls [1-5]."""
+        """Show or select a model for the current provider."""
+        provider = self._provider()
+        models = provider["models"]
         choice = utils.get_args_raw(message).strip()
         if not choice:
-            rows = ["🧠 <b>Модели</b>"]
-            for number, (name, model_id) in MODELS.items():
+            rows = [f"🧠 <b>Модели — {html.escape(provider['name'])}</b>"]
+            for number, (name, model_id) in models.items():
                 mark = " ✓" if self._model() == model_id else ""
                 rows.append(f"<code>{number}</code>. {html.escape(name)} — "
                             f"<code>{html.escape(model_id)}</code>{mark}")
             rows.append("Выбор: <code>.moduls 1</code>")
             await self._reply(message, "\n".join(rows))
             return
-        if choice not in MODELS:
-            await self._reply(message, "Нет такой модели. Напиши <code>.moduls</code>.")
+        if choice not in models:
+            await self._reply(message, "Нет такой модели для выбранного провайдера.")
             return
-        name, model_id = MODELS[choice]
+        name, model_id = models[choice]
         self.set("model", model_id)
-        await self._reply(message, f"✅ Выбрана <b>{html.escape(name)}</b>.")
+        await self._reply(message, f"✅ Выбрана модель <b>{html.escape(name)}</b>.")
+
+    @loader.command()
+    async def memory(self, message: Message):
+        """[on|off|clear] | Control conversation memory."""
+        arg = utils.get_args_raw(message).strip().lower()
+        enabled = self.get("memory_enabled", True)
+        if arg == "on":
+            self.set("memory_enabled", True)
+            await self._reply(message, "🧠 Память диалога включена.")
+        elif arg == "off":
+            self.set("memory_enabled", False)
+            await self._reply(message, "Память отключена. Новые диалоги не будут сохраняться.")
+        elif arg == "clear":
+            self._save_history([])
+            await self._reply(message, "🧹 История диалога очищена.")
+        else:
+            count = len(self._history()) // 2
+            await self._reply(
+                message,
+                f"🧠 Память: {'включена' if enabled else 'выключена'}; "
+                f"сохранено пар сообщений: {count}.\n"
+                "Команды: <code>.memory on</code>, <code>.memory off</code>, "
+                "<code>.memory clear</code>."
+            )
 
     @loader.command()
     async def info(self, message: Message):
-        """Show agent settings without exposing secrets."""
+        """Show agent settings without exposing API keys."""
+        provider = self._provider()
         model = self._model()
-        name = next((n for n, mid in MODELS.values() if mid == model), "Custom model")
-        await self._reply(message,
+        name = next((n for n, mid in provider["models"].values() if mid == model), "Custom model")
+        await self._reply(
+            message,
             "🤖 <b>Heroku AI Agent</b>\n"
+            f"Провайдер: <b>{html.escape(provider['name'])}</b>\n"
             f"Модель: <b>{html.escape(name)}</b>\n"
             f"Model ID: <code>{html.escape(model)}</code>\n"
-            "API: OpenRouter\n"
-            f"Ключ: {'подключён' if self.get('api_key') else 'не подключён'}\n"
-            "Функции: ответы на вопросы; подготовка создания канала с подтверждением.\n"
-            "API-ключ не показывается.")
+            f"API-ключ: {'подключён' if self._api_key() else 'не подключён'}\n"
+            f"Память: {'включена' if self.get('memory_enabled', True) else 'выключена'}\n"
+            "Действия аккаунта: только поддерживаемые операции с подтверждением.\n"
+            "Секретные ключи не отображаются."
+        )
 
     @loader.command()
     async def ai(self, message: Message):
-        """[prompt|подтвердить|отмена] | Ask AI or confirm pending channel creation."""
+        """[prompt|подтвердить|отмена] | Ask AI or confirm channel creation."""
         prompt = utils.get_args_raw(message).strip()
         if not prompt:
             await self._reply(message, "Напиши запрос: <code>.ai объясни, что такое API</code>")
             return
-        cmd = prompt.casefold()
-        if cmd in ("отмена", "отменить", "нет"):
+        command = prompt.casefold()
+        if command in ("отмена", "отменить", "нет"):
             self.set("pending_action", None)
             await self._reply(message, "Действие отменено.")
             return
-        if cmd in ("подтвердить", "да"):
+        if command in ("подтвердить", "да"):
             saved = self.get("pending_action")
             if not saved:
                 await self._reply(message, "Нет ожидающего подтверждения действия.")
@@ -167,22 +315,38 @@ class AIAgentMod(loader.Module):
                 self.set("pending_action", None)
                 chat = result.chats[0] if result.chats else None
                 actual_title = getattr(chat, "title", title)
-                await self._reply(message,
+                await self._reply(
+                    message,
                     "✅ Канал создан.\nНазвание: <b>" + html.escape(actual_title) +
-                    "</b>\nОписание: " + html.escape(about or "не задано"))
+                    "</b>\nОписание: " + html.escape(about or "не задано")
+                )
             except Exception as exc:
                 self.set("pending_action", None)
-                await self._reply(message, "❌ Не удалось создать канал: <code>" +
-                                  html.escape(str(exc)[:300]) + "</code>")
+                await self._reply(
+                    message,
+                    "❌ Не удалось создать канал: <code>" +
+                    html.escape(str(exc)[:300]) + "</code>"
+                )
             return
 
-        if not self.get("api_key"):
-            await self._reply(message, "Сначала подключи ключ: <code>.key [API_KEY]</code>")
+        if not self._api_key():
+            await self._reply(
+                message,
+                "Сначала выбери провайдера <code>.provider</code> и добавь его ключ через <code>.key [API_KEY]</code>."
+            )
             return
         status = await self._reply(message, "🤖 Обрабатываю запрос…")
         try:
             raw = await self._ask(prompt)
             plan = self._parse(raw)
+            answer = str(plan.get("text", raw)).strip()[:3500]
+            if self.get("memory_enabled", True):
+                history = self._history()
+                history.extend([
+                    {"role": "user", "content": prompt[:6000]},
+                    {"role": "assistant", "content": answer or "Запрос подготовлен."},
+                ])
+                self._save_history(history)
             if plan.get("action") == "create_channel":
                 title = str(plan.get("title", "")).strip()[:128]
                 about = str(plan.get("about", "")).strip()[:255]
@@ -197,12 +361,11 @@ class AIAgentMod(loader.Module):
                     "⚠️ <b>Подтверди создание канала</b>\n"
                     "Название: <b>" + html.escape(title) + "</b>\n"
                     "Описание: " + html.escape(about or "не задано") + "\n\n"
-                    "Создать: <code>.ai подтвердить</code>\n"
-                    "Отменить: <code>.ai отмена</code>\n"
+                    "Пока подтверждение доступно командой <code>.ai подтвердить</code>; "
+                    "отмена: <code>.ai отмена</code>.\n"
                     "Подтверждение действует 5 минут."
                 )
             else:
-                answer = str(plan.get("text", raw)).strip()[:3500]
                 await status.edit(html.escape(answer) if answer else "Модель не вернула ответ.")
         except Exception as exc:
             logger.warning("AI request failed: %s", str(exc)[:250])
