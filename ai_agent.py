@@ -88,15 +88,27 @@ class AIAgentMod(loader.Module):
         return self.heroku_commands
 
     async def _reply(self, message: Message, text: str):
-        """Replace the command message with its result instead of sending a new message."""
+        """Render a Rich Message card and replace the command message where possible."""
+        rich = (
+            '<b>🤖 HEROKU AI AGENT</b><br>'
+            '<i>━━━━━━━━━━━━━━━━━━</i><br>'
+            + text.replace("\\n", "<br>")
+            + '<br><i>━━━━━━━━━━━━━━━━━━</i>'
+        )
         try:
-            return await message.edit(text, parse_mode="html", link_preview=False)
+            return await utils.answer(
+                message,
+                response="Heroku AI Agent",
+                rich_message=rich,
+                reply_to=getattr(message, "reply_to_msg_id", None),
+                silent=True,
+            )
         except Exception:
-            logger.warning("HTML message edit failed; retrying without parse mode", exc_info=True)
+            logger.warning("Rich Message rendering failed; using regular message", exc_info=True)
             try:
-                return await message.edit(text, parse_mode=None, link_preview=False)
+                return await utils.answer(message, text)
             except Exception:
-                logger.exception("Could not edit command message")
+                logger.exception("Could not render AI Agent response")
                 return None
 
     def _provider_key(self):
