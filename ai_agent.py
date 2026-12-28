@@ -163,12 +163,20 @@ class AIAgentMod(loader.Module):
             "Ты помощник Telegram userbot. Отвечай по-русски. "
             "Учитывай историю диалога. Верни один JSON-объект. "
             '{"action":"answer","text":"ответ"} — обычный ответ. '
-            '{"action":"create_channel","title":"название","about":"описание"} — создать канал. '
-            '{"action":"create_group","title":"название","members":["@user"]} — создать группу. '
-            '{"action":"send_message","recipient":"@user","text":"сообщение"} — отправить одно сообщение. '
-            "Для действий возвращай только параметры и жди подтверждения владельца. "
-            "Не придумывай username/ID. Не выполняй массовые рассылки, удаления, "
-            "изменение прав, платежи или другие опасные действия. "
+            '{"action":"send_message","recipient":"@username или ID","text":"текст"}; '
+            '{"action":"create_channel","title":"название","about":"описание"}; '
+            '{"action":"create_group","title":"название","members":["@username"]}; '
+            '{"action":"pin_message","chat":"@username или ID","message_id":123}; '
+            '{"action":"unpin_message","chat":"@username или ID","message_id":123}; '
+            '{"action":"edit_message","chat":"@username или ID","message_id":123,"text":"новый текст"}; '
+            '{"action":"forward_message","from_chat":"@username или ID","message_id":123,"to_chat":"@username или ID"}; '
+            '{"action":"set_chat_title","chat":"@username или ID","title":"новое название"}. '
+            "Это исчерпывающий список доступных инструментов. Не выдумывай другие action. "
+            "Для каждого действия возвращай точные параметры. Если не хватает данных, "
+            "задай уточняющий вопрос обычным ответом, не выдумывай ID, username или message_id. "
+            "Любое действие с аккаунтом требует явного подтверждения владельца. "
+            "Не выполняй массовые рассылки, удаления сообщений/чатов, платежи, "
+            "изменение прав и другие необратимые или высокорисковые операции. "
             "Не запрашивай пароли, коды входа или секретные ключи."
         )
         messages = [{"role": "system", "content": system}]
@@ -336,8 +344,9 @@ class AIAgentMod(loader.Module):
         await call.answer("Это не ваша кнопка", show_alert=True)
 
     async def _execute_pending(self, pending):
-        """Execute one allow-listed Telegram action after explicit owner confirmation."""
+        """Execute only explicitly allow-listed account tools after confirmation."""
         action = pending.get("action")
+
         if action == "create_channel":
             title = str(pending.get("title", "")).strip()[:128]
             about = str(pending.get("about", "")).strip()[:255]
@@ -353,18 +362,16 @@ class AIAgentMod(loader.Module):
             from telethon.tl.functions.messages import CreateChatRequest
             title = str(pending.get("title", "")).strip()[:128]
             members = pending.get("members", [])
-            if not title:
-                raise ValueError("Не задано название группы.")
-            if not isinstance(members, list) or not members or len(members) > 10:
-                raise ValueError("Для группы укажи от 1 до 10 участников.")
-            entities = []
+            if not title or not isinstance(members, list) or not members or len(members) > 10:
+                raise ValueError("Для группы нужны название и от 1 до 10 участников.")
+            users = []
             for item in members:
                 entity = await self._client.get_entity(str(item))
                 to_input_user = getattr(entity, "to_input_user", None)
                 if not callable(to_input_user):
                     raise ValueError(f"{item} не является обычным пользователем Telegram.")
-                entities.append(to_input_user())
-            result = await self._client(CreateChatRequest(users=entities, title=title))
+                users.append(to_input_user())
+            result = await self._client(CreateChatRequest(users=users, title=title))
             chat = result.chats[0] if result.chats else None
             return "Группа создана: " + getattr(chat, "title", title)
 
@@ -372,12 +379,59 @@ class AIAgentMod(loader.Module):
             recipient = str(pending.get("recipient", "")).strip()
             body = str(pending.get("text", "")).strip()[:4000]
             if not recipient or not body:
-                raise ValueError("Не указан получатель или текст сообщения.")
-            entity = await self._client.get_entity(recipient)
-            sent = await self._client.send_message(entity, body, link_preview=False)
+                raise ValueError("Не указан получатель или текст.")
+            sent = await self._client.send_message(
+                await self._client.get_entity(recipient), body, link_preview=False
+            )
             return f"Сообщение отправлено. ID: {sent.id}"
 
-        raise ValueError("Неизвестный тип действия.")
+        if action in ("pin_message", "unpin_message", "edit_message"):
+            chat_ref = str(pending.get("chat", "")).strip()
+            msg_id = int(pending.get("message_id", 0))
+            if not chat_ref or msg_id <= 0:
+                raise ValueError("Нужны чат и корректный ID сообщения.")
+            chat = await self._client.get_entity(chat_ref)
+            if action == "pin_message":
+                await self._client.pin_message(chat, msg_id, notify=False)
+                return f"Сообщение {msg_id} закреплено."
+            if action == "unpin_message":
+                await self._client.unpin_message(chat, msg_id)
+                return f"Сообщение {msg_id} откреплено."
+            body = str(pending.get("text", "")).strip()[:4000]
+            if not body:
+                raise ValueError("Не указан новый текст.")
+            await self._client.edit_message(chat, msg_id, body, link_preview=False)
+            return f"Сообщение {msg_id} отредактировано, если аккаунт имеет на это право."
+
+        if action == "forward_message":
+            source = str(pending.get("from_chat", "")).strip()
+            target = str(pending.get("to_chat", "")).strip()
+            msg_id = int(pending.get("message_id", 0))
+            if not source or not target or msg_id <= 0:
+                raise ValueError("Нужны исходный чат, целевой чат и ID сообщения.")
+            source_entity = await self._client.get_entity(source)
+            target_entity = await self._client.get_entity(target)
+            await self._client.forward_messages(target_entity, msg_id, source_entity)
+            return f"Сообщение {msg_id} переслано."
+
+        if action == "set_chat_title":
+            from telethon.tl.functions.channels import EditTitleRequest
+            from telethon.tl.functions.messages import EditChatTitleRequest
+            from telethon.tl.types import Channel, Chat
+            chat_ref = str(pending.get("chat", "")).strip()
+            title = str(pending.get("title", "")).strip()[:128]
+            if not chat_ref or not title:
+                raise ValueError("Нужны чат и новое название.")
+            entity = await self._client.get_entity(chat_ref)
+            if isinstance(entity, Channel):
+                await self._client(EditTitleRequest(entity, title))
+            elif isinstance(entity, Chat):
+                await self._client(EditChatTitleRequest(entity.id, title))
+            else:
+                raise ValueError("Этот объект не является группой или каналом.")
+            return "Название чата изменено на: " + title
+
+        raise ValueError("Инструмент не разрешён или не поддерживается.")
 
     async def confirm_action(self, call):
         """Inline callback: execute only when the account owner confirms."""
@@ -532,43 +586,77 @@ class AIAgentMod(loader.Module):
                 await self._reply_ai_card(status or message, prompt, answer or "Модель не вернула ответ.")
                 return
 
-            if action not in ("create_channel", "create_group", "send_message"):
-                await self._reply(status or message, "⛔ Эта операция не входит в список разрешённых.")
+                allowed = {
+                "create_channel", "create_group", "send_message",
+                "pin_message", "unpin_message", "edit_message",
+                "forward_message", "set_chat_title",
+            }
+            if action not in allowed:
+                await self._reply(status or message, "⛔ Такой инструмент пока не подключён.")
+                return
+
+            # Never let another chat participant use the account-action tools.
+            sender_id = getattr(message, "sender_id", None)
+            owner_id = getattr(self, "_tg_id", None)
+            if sender_id is None or owner_id is None or int(sender_id) != int(owner_id):
+                await self._reply(status or message, "⛔ Инструменты управления аккаунтом доступны только владельцу.")
                 return
 
             pending = {"action": action, "time": time.time()}
-            if action == "create_channel":
-                pending["title"] = str(plan.get("title", "")).strip()[:128]
-                pending["about"] = str(plan.get("about", "")).strip()[:255]
-                if not pending["title"]:
-                    raise ValueError("ИИ не указал название канала.")
-                summary = "Создать канал <b>" + html.escape(pending["title"]) + "</b>?"
-                if pending["about"]:
-                    summary += "\nОписание: " + html.escape(pending["about"])
-            elif action == "create_group":
-                pending["title"] = str(plan.get("title", "")).strip()[:128]
-                members = plan.get("members", [])
-                if not pending["title"] or not isinstance(members, list) or not members:
-                    raise ValueError("Для создания группы нужны название и участники.")
-                if len(members) > 10:
-                    raise ValueError("Можно указать не более 10 участников.")
-                pending["members"] = [str(x).strip()[:128] for x in members if str(x).strip()]
-                if not pending["members"]:
-                    raise ValueError("Не удалось определить участников группы.")
-                summary = (
-                    "Создать группу <b>" + html.escape(pending["title"]) + "</b>?\n"
-                    "Участники: " + html.escape(", ".join(pending["members"]))
-                )
-            else:
-                pending["recipient"] = str(plan.get("recipient", "")).strip()[:128]
-                pending["text"] = str(plan.get("text", "")).strip()[:4000]
-                if not pending["recipient"] or not pending["text"]:
-                    raise ValueError("Для отправки нужны получатель и текст.")
-                summary = (
-                    "Отправить сообщение <b>" + html.escape(pending["recipient"]) + "</b>?\n"
-                    "<blockquote>" + html.escape(pending["text"][:1000]) + "</blockquote>"
-                )
+            labels = {
+                "create_channel": "Создать канал",
+                "create_group": "Создать группу",
+                "send_message": "Отправить сообщение",
+                "pin_message": "Закрепить сообщение",
+                "unpin_message": "Открепить сообщение",
+                "edit_message": "Изменить сообщение",
+                "forward_message": "Переслать сообщение",
+                "set_chat_title": "Изменить название чата",
+            }
+            for field in ("title", "about", "recipient", "text", "chat",
+                          "message_id", "from_chat", "to_chat"):
+                if field in plan:
+                    value = plan[field]
+                    if field == "message_id":
+                        try:
+                            value = int(value)
+                        except (TypeError, ValueError):
+                            raise ValueError("ИИ вернул некорректный ID сообщения.")
+                    elif field == "members":
+                        continue
+                    else:
+                        value = str(value).strip()
+                    pending[field] = value
 
+            if action == "create_group":
+                members = plan.get("members", [])
+                if not isinstance(members, list) or not 1 <= len(members) <= 10:
+                    raise ValueError("Для группы укажи от 1 до 10 участников.")
+                pending["members"] = [str(x).strip()[:128] for x in members if str(x).strip()]
+            required = {
+                "create_channel": ("title",),
+                "create_group": ("title", "members"),
+                "send_message": ("recipient", "text"),
+                "pin_message": ("chat", "message_id"),
+                "unpin_message": ("chat", "message_id"),
+                "edit_message": ("chat", "message_id", "text"),
+                "forward_message": ("from_chat", "message_id", "to_chat"),
+                "set_chat_title": ("chat", "title"),
+            }[action]
+            missing = [field for field in required if not pending.get(field)]
+            if missing:
+                await self._reply(
+                    status or message,
+                    "Нужно уточнение: " + html.escape(", ".join(missing)) +
+                    ". Укажи недостающие данные отдельным запросом."
+                )
+                return
+            preview = {k: v for k, v in pending.items() if k != "time"}
+            summary = (
+                "<b>" + labels[action] + "</b>\\n<blockquote expandable>"
+                + html.escape(json.dumps(preview, ensure_ascii=False, indent=2))
+                + "</blockquote>\\nПодтверди только если все параметры верны."
+            )
             self.set("pending_action", json.dumps(pending, ensure_ascii=False))
             await self._show_confirmation(status or message, summary)
         except Exception as exc:
