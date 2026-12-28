@@ -179,6 +179,41 @@ class YourProfileMod(loader.Module):
                 logger.exception("Could not send profile error reply")
 
     @loader.command()
+    async def id_emoj(self, message: Message):
+        """[premium emoji] | Replace this command with the Custom Emoji ID."""
+        try:
+            entities = getattr(message, "entities", None) or []
+            custom_emoji_entities = [
+                entity for entity in entities
+                if type(entity).__name__ == "MessageEntityCustomEmoji"
+                and getattr(entity, "document_id", None) is not None
+            ]
+
+            if not custom_emoji_entities:
+                await message.edit(
+                    "❌ Не найден Premium Custom Emoji. Отправь <code>.id_emoj</code> "
+                    "вместе с премиум-эмодзи."
+                )
+                return
+
+            emoji_ids = [str(entity.document_id) for entity in custom_emoji_entities]
+            output = "\n".join(f"<code>{html.escape(emoji_id)}</code>" for emoji_id in emoji_ids)
+            await message.edit(
+                "🆔 ID эмодзи:\n" + output,
+                parse_mode="html",
+                link_preview=False,
+            )
+        except Exception as exc:
+            logger.exception("Failed to get custom emoji ID")
+            try:
+                await message.edit(
+                    "❌ Ошибка: <code>" + html.escape(str(exc)[:200]) + "</code>",
+                    parse_mode="html",
+                )
+            except Exception:
+                logger.exception("Could not edit .id_emoj command")
+
+    @loader.command()
     async def delprofile(self, message: Message):
         """Delete your saved profile."""
         old_path = self.get("media_path")
