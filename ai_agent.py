@@ -357,19 +357,13 @@ class AIAgentMod(loader.Module):
                 raise ValueError("Не задано название группы.")
             if not isinstance(members, list) or not members or len(members) > 10:
                 raise ValueError("Для группы укажи от 1 до 10 участников.")
-            from telethon.tl.types import InputPeerUser, InputUser
             entities = []
             for item in members:
-                entity = await self._client.get_input_entity(str(item))
-                if isinstance(entity, InputPeerUser):
-                    entities.append(InputUser(
-                        user_id=entity.user_id,
-                        access_hash=entity.access_hash,
-                    ))
-                elif isinstance(entity, InputUser):
-                    entities.append(entity)
-                else:
+                entity = await self._client.get_entity(str(item))
+                to_input_user = getattr(entity, "to_input_user", None)
+                if not callable(to_input_user):
                     raise ValueError(f"{item} не является обычным пользователем Telegram.")
+                entities.append(to_input_user())
             result = await self._client(CreateChatRequest(users=entities, title=title))
             chat = result.chats[0] if result.chats else None
             return "Группа создана: " + getattr(chat, "title", title)
@@ -379,7 +373,7 @@ class AIAgentMod(loader.Module):
             body = str(pending.get("text", "")).strip()[:4000]
             if not recipient or not body:
                 raise ValueError("Не указан получатель или текст сообщения.")
-            entity = await self._client.get_input_entity(recipient)
+            entity = await self._client.get_entity(recipient)
             sent = await self._client.send_message(entity, body, link_preview=False)
             return f"Сообщение отправлено. ID: {sent.id}"
 
