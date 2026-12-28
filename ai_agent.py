@@ -265,7 +265,7 @@ class AIAgentMod(loader.Module):
             )
 
     @loader.command()
-    async def info(self, message: Message):
+    async def agentinfo(self, message: Message):
         """Show agent settings without exposing API keys."""
         provider = self._provider()
         model = self._model()
