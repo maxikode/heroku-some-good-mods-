@@ -282,6 +282,78 @@ class AIAgentMod(loader.Module):
             "Секретные ключи не отображаются."
         )
 
+    async def confirm_action(self, call):
+        """Inline callback: confirm the pending account action."""
+        saved = self.get("pending_action")
+        if not saved:
+            await call.edit(text="Это действие уже обработано или больше не доступно.")
+            return
+        try:
+            pending = json.loads(saved)
+            if time.time() - float(pending.get("time", 0)) > PENDING_TTL:
+                self.set("pending_action", None)
+                await call.edit(text="⌛ Время подтверждения истекло. Отправь запрос заново.")
+                return
+            if pending.get("action") != "create_channel":
+                self.set("pending_action", None)
+                await call.edit(text="❌ Этот тип действия не поддерживается.")
+                return
+            title = str(pending.get("title", "")).strip()[:128]
+            about = str(pending.get("about", "")).strip()[:255]
+            if not title:
+                self.set("pending_action", None)
+                await call.edit(text="❌ Не задано название канала.")
+                return
+            # Clear first to prevent duplicate execution from repeated button taps.
+            self.set("pending_action", None)
+            result = await self._client(CreateChannelRequest(
+                title=title, about=about, broadcast=True, megagroup=False
+            ))
+            chat = result.chats[0] if result.chats else None
+            actual_title = getattr(chat, "title", title)
+            await call.edit(
+                text="✅ Канал создан.\\nНазвание: <b>" +
+                html.escape(actual_title) + "</b>\\nОписание: " +
+                html.escape(about or "не задано")
+            )
+        except Exception as exc:
+            logger.exception("Inline-confirmed action failed")
+            self.set("pending_action", None)
+            await call.edit(
+                text="❌ Не удалось выполнить действие: <code>" +
+                html.escape(str(exc)[:300]) + "</code>"
+            )
+
+    async def cancel_action(self, call):
+        """Inline callback: cancel the pending account action."""
+        self.set("pending_action", None)
+        await call.edit(text="Действие отменено.")
+
+    async def _show_confirmation(self, status, title, about):
+        text = (
+            "⚠️ <b>Подтверди создание Telegram-канала</b>\\n"
+            "Название: <b>" + html.escape(title) + "</b>\\n"
+            "Описание: " + html.escape(about or "не задано") +
+            "\\n\\nПроверь данные и нажми одну из кнопок."
+        )
+        markup = [[
+            {"text": "✅ Подтвердить", "callback": self.confirm_action},
+            {"text": "❌ Отмена", "callback": self.cancel_action},
+        ]]
+        try:
+            await self.inline.form(
+                text=text,
+                message=status,
+                reply_markup=markup,
+                force_me=True,
+            )
+        except Exception:
+            logger.exception("Could not display inline confirmation form")
+            await status.edit(
+                text + "\\nЕсли кнопки недоступны, используй "
+                "<code>.ai подтвердить</code> или <code>.ai отмена</code>."
+            )
+
     @loader.command()
     async def ai(self, message: Message):
         """[prompt|подтвердить|отмена] | Ask AI or confirm channel creation."""
@@ -357,14 +429,7 @@ class AIAgentMod(loader.Module):
                     "action": "create_channel", "title": title,
                     "about": about, "time": time.time()
                 }, ensure_ascii=False))
-                await status.edit(
-                    "⚠️ <b>Подтверди создание канала</b>\n"
-                    "Название: <b>" + html.escape(title) + "</b>\n"
-                    "Описание: " + html.escape(about or "не задано") + "\n\n"
-                    "Пока подтверждение доступно командой <code>.ai подтвердить</code>; "
-                    "отмена: <code>.ai отмена</code>.\n"
-                    "Подтверждение действует 5 минут."
-                )
+                await self._show_confirmation(status, title, about)
             else:
                 await status.edit(html.escape(answer) if answer else "Модель не вернула ответ.")
         except Exception as exc:
