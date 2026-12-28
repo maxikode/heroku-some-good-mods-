@@ -87,25 +87,31 @@ class AIAgentMod(loader.Module):
     def commands(self):
         return self.heroku_commands
 
-    async def _reply(self, message: Message, text: str):
-        """Render a Rich Message card and replace the command message where possible."""
-        rich = (
+    def _rich(self, text):
+        """Build a consistent Heroku Rich Message card."""
+        safe = text.replace("\n", "<br>")
+        return (
             '<b>🤖 HEROKU AI AGENT</b><br>'
-            '<i>━━━━━━━━━━━━━━━━━━</i><br>'
-            + text.replace("\\n", "<br>")
-            + '<br><i>━━━━━━━━━━━━━━━━━━</i>'
+            '<i>━━━━━━━━━━━━━━━━━━━━</i><br>'
+            + safe
+            + '<br><i>━━━━━━━━━━━━━━━━━━━━</i>'
         )
+
+    async def _reply(self, message: Message, text: str):
+        """Replace the command/status message with a Rich Message result."""
         try:
             return await utils.answer(
                 message,
                 response="Heroku AI Agent",
-                rich_message=rich,
+                rich_message=self._rich(text),
                 reply_to=getattr(message, "reply_to_msg_id", None),
                 silent=True,
             )
         except Exception:
-            logger.warning("Rich Message rendering failed; using regular message", exc_info=True)
+            logger.warning("Rich Message rendering failed; using regular edit/reply", exc_info=True)
             try:
+                if getattr(message, "out", False):
+                    return await message.edit(text, parse_mode="html", link_preview=False)
                 return await utils.answer(message, text)
             except Exception:
                 logger.exception("Could not render AI Agent response")
@@ -157,9 +163,12 @@ class AIAgentMod(loader.Module):
             "Ты помощник Telegram userbot. Отвечай по-русски. "
             "Учитывай историю диалога. Верни один JSON-объект. "
             '{"action":"answer","text":"ответ"} — обычный ответ. '
-            'Если пользователь явно просит создать Telegram-канал, верни '
-            '{"action":"create_channel","title":"название","about":"описание"}. '
-            "Не утверждай, что действие уже выполнено. Другие действия не поддерживаются. "
+            '{"action":"create_channel","title":"название","about":"описание"} — создать канал. '
+            '{"action":"create_group","title":"название","members":["@user"]} — создать группу. '
+            '{"action":"send_message","recipient":"@user","text":"сообщение"} — отправить одно сообщение. '
+            "Для действий возвращай только параметры и жди подтверждения владельца. "
+            "Не придумывай username/ID. Не выполняй массовые рассылки, удаления, "
+            "изменение прав, платежи или другие опасные действия. "
             "Не запрашивай пароли, коды входа или секретные ключи."
         )
         messages = [{"role": "system", "content": system}]
@@ -326,50 +335,69 @@ class AIAgentMod(loader.Module):
         """Show Telegram's one-button alert to anyone except the owner."""
         await call.answer("Это не ваша кнопка", show_alert=True)
 
+    async def _execute_pending(self, pending):
+        """Execute one allow-listed Telegram action after explicit owner confirmation."""
+        action = pending.get("action")
+        if action == "create_channel":
+            title = str(pending.get("title", "")).strip()[:128]
+            about = str(pending.get("about", "")).strip()[:255]
+            if not title:
+                raise ValueError("Не задано название канала.")
+            result = await self._client(CreateChannelRequest(
+                title=title, about=about, broadcast=True, megagroup=False
+            ))
+            chat = result.chats[0] if result.chats else None
+            return "Канал создан: " + getattr(chat, "title", title)
+
+        if action == "create_group":
+            from telethon.tl.functions.messages import CreateChatRequest
+            title = str(pending.get("title", "")).strip()[:128]
+            members = pending.get("members", [])
+            if not title:
+                raise ValueError("Не задано название группы.")
+            if not isinstance(members, list) or not members or len(members) > 10:
+                raise ValueError("Для группы укажи от 1 до 10 участников.")
+            entities = [await self._client.get_input_entity(str(item)) for item in members]
+            result = await self._client(CreateChatRequest(users=entities, title=title))
+            chat = result.chats[0] if result.chats else None
+            return "Группа создана: " + getattr(chat, "title", title)
+
+        if action == "send_message":
+            recipient = str(pending.get("recipient", "")).strip()
+            body = str(pending.get("text", "")).strip()[:4000]
+            if not recipient or not body:
+                raise ValueError("Не указан получатель или текст сообщения.")
+            entity = await self._client.get_input_entity(recipient)
+            sent = await self._client.send_message(entity, body, link_preview=False)
+            return f"Сообщение отправлено. ID: {sent.id}"
+
+        raise ValueError("Неизвестный тип действия.")
+
     async def confirm_action(self, call):
-        """Inline callback: confirm only when the owner presses the button."""
+        """Inline callback: execute only when the account owner confirms."""
         if not self._is_owner_inline_call(call):
             await self._reject_foreign_click(call)
             return
         await call.answer()
         saved = self.get("pending_action")
         if not saved:
-            await call.edit(text="Это действие уже обработано или больше не доступно.")
+            await self._reply(call, "ℹ️ Действие уже обработано или больше недоступно.")
             return
         try:
             pending = json.loads(saved)
             if time.time() - float(pending.get("time", 0)) > PENDING_TTL:
-                self.set("pending_action", None)
-                await call.edit(text="⌛ Время подтверждения истекло. Отправь запрос заново.")
-                return
-            if pending.get("action") != "create_channel":
-                self.set("pending_action", None)
-                await call.edit(text="❌ Этот тип действия не поддерживается.")
-                return
-            title = str(pending.get("title", "")).strip()[:128]
-            about = str(pending.get("about", "")).strip()[:255]
-            if not title:
-                self.set("pending_action", None)
-                await call.edit(text="❌ Не задано название канала.")
-                return
-            # Clear first to prevent duplicate execution from repeated button taps.
+                raise ValueError("Время подтверждения истекло. Отправь запрос заново.")
+            # Clear before the API call to prevent duplicate execution on repeated taps.
             self.set("pending_action", None)
-            result = await self._client(CreateChannelRequest(
-                title=title, about=about, broadcast=True, megagroup=False
-            ))
-            chat = result.chats[0] if result.chats else None
-            actual_title = getattr(chat, "title", title)
-            await call.edit(
-                text="✅ Канал создан.\\nНазвание: <b>" +
-                html.escape(actual_title) + "</b>\\nОписание: " +
-                html.escape(about or "не задано")
-            )
+            result = await self._execute_pending(pending)
+            await self._reply(call, "✅ <b>Готово</b>\n" + html.escape(result))
         except Exception as exc:
             logger.exception("Inline-confirmed action failed")
             self.set("pending_action", None)
-            await call.edit(
-                text="❌ Не удалось выполнить действие: <code>" +
-                html.escape(str(exc)[:300]) + "</code>"
+            await self._reply(
+                call,
+                "❌ <b>Не удалось выполнить действие</b>\n<code>"
+                + html.escape(str(exc)[:300]) + "</code>"
             )
 
     async def cancel_action(self, call):
@@ -381,12 +409,11 @@ class AIAgentMod(loader.Module):
         self.set("pending_action", None)
         await call.edit(text="Действие отменено.")
 
-    async def _show_confirmation(self, status, title, about):
+    async def _show_confirmation(self, status, summary):
         text = (
-            "⚠️ <b>Подтверди создание Telegram-канала</b>\\n"
-            "Название: <b>" + html.escape(title) + "</b>\\n"
-            "Описание: " + html.escape(about or "не задано") +
-            "\\n\\nПроверь данные и нажми одну из кнопок."
+            "⚠️ <b>Подтверждение действия</b>\n"
+            + summary
+            + "\n\nПроверь данные. Действие выполнится только после подтверждения."
         )
         markup = [[
             {"text": "✅ Подтвердить", "callback": self.confirm_action},
@@ -394,19 +421,123 @@ class AIAgentMod(loader.Module):
         ]]
         try:
             await self.inline.form(
-                text=text,
+                text="Подтверждение действия",
                 message=status,
+                rich_message=self._rich(text),
                 reply_markup=markup,
-                # Let callbacks reach our handler so non-owners receive the
-                # requested "Это не ваша кнопка" alert instead of a generic denial.
                 manual_security=True,
                 force_me=False,
+                ttl=PENDING_TTL,
             )
         except Exception:
             logger.exception("Could not display inline confirmation form")
-            await status.edit(
-                text + "\\nЕсли кнопки недоступны, используй "
-                "<code>.ai подтвердить</code> или <code>.ai отмена</code>."
+            await self._reply(
+                status,
+                text + "\nКнопки недоступны. Используй <code>.ai подтвердить</code> или <code>.ai отмена</code>."
+            )
+
+    @loader.command()
+    async def ai(self, message: Message):
+        """[prompt|подтвердить|отмена] | Ask AI or execute a confirmed action."""
+        prompt = utils.get_args_raw(message).strip()
+        if not prompt:
+            await self._reply(message, "Напиши запрос: <code>.ai объясни, что такое API</code>")
+            return
+
+        command = prompt.casefold()
+        if command in ("отмена", "отменить", "нет"):
+            self.set("pending_action", None)
+            await self._reply(message, "🚫 Действие отменено.")
+            return
+        if command in ("подтвердить", "да"):
+            saved = self.get("pending_action")
+            if not saved:
+                await self._reply(message, "ℹ️ Нет ожидающего подтверждения.")
+                return
+            try:
+                pending = json.loads(saved)
+                if time.time() - float(pending.get("time", 0)) > PENDING_TTL:
+                    raise ValueError("Срок подтверждения истёк.")
+                self.set("pending_action", None)
+                result = await self._execute_pending(pending)
+                await self._reply(message, "✅ <b>Готово</b>\n" + html.escape(result))
+            except Exception as exc:
+                self.set("pending_action", None)
+                await self._reply(
+                    message,
+                    "❌ <b>Не удалось выполнить действие</b>\n<code>"
+                    + html.escape(str(exc)[:300]) + "</code>"
+                )
+            return
+
+        if not self._api_key():
+            await self._reply(
+                message,
+                "Сначала выбери провайдера <code>.provider</code> и добавь ключ через <code>.key [API_KEY]</code>."
+            )
+            return
+
+        status = await self._reply(message, "⏳ Анализирую запрос…")
+        try:
+            raw = await self._ask(prompt)
+            plan = self._parse(raw)
+            action = plan.get("action", "answer")
+            if action == "answer":
+                answer = str(plan.get("text", raw)).strip()[:3500]
+                if self.get("memory_enabled", True):
+                    history = self._history()
+                    history.extend([
+                        {"role": "user", "content": prompt[:6000]},
+                        {"role": "assistant", "content": answer},
+                    ])
+                    self._save_history(history)
+                await self._reply(status or message, html.escape(answer) or "Модель не вернула ответ.")
+                return
+
+            if action not in ("create_channel", "create_group", "send_message"):
+                await self._reply(status or message, "⛔ Эта операция не входит в список разрешённых.")
+                return
+
+            pending = {"action": action, "time": time.time()}
+            if action == "create_channel":
+                pending["title"] = str(plan.get("title", "")).strip()[:128]
+                pending["about"] = str(plan.get("about", "")).strip()[:255]
+                if not pending["title"]:
+                    raise ValueError("ИИ не указал название канала.")
+                summary = "Создать канал <b>" + html.escape(pending["title"]) + "</b>?"
+                if pending["about"]:
+                    summary += "\nОписание: " + html.escape(pending["about"])
+            elif action == "create_group":
+                pending["title"] = str(plan.get("title", "")).strip()[:128]
+                members = plan.get("members", [])
+                if not pending["title"] or not isinstance(members, list) or not members:
+                    raise ValueError("Для создания группы нужны название и участники.")
+                if len(members) > 10:
+                    raise ValueError("Можно указать не более 10 участников.")
+                pending["members"] = [str(x).strip()[:128] for x in members if str(x).strip()]
+                if not pending["members"]:
+                    raise ValueError("Не удалось определить участников группы.")
+                summary = (
+                    "Создать группу <b>" + html.escape(pending["title"]) + "</b>?\n"
+                    "Участники: " + html.escape(", ".join(pending["members"]))
+                )
+            else:
+                pending["recipient"] = str(plan.get("recipient", "")).strip()[:128]
+                pending["text"] = str(plan.get("text", "")).strip()[:4000]
+                if not pending["recipient"] or not pending["text"]:
+                    raise ValueError("Для отправки нужны получатель и текст.")
+                summary = (
+                    "Отправить сообщение <b>" + html.escape(pending["recipient"]) + "</b>?\n"
+                    "<blockquote>" + html.escape(pending["text"][:1000]) + "</blockquote>"
+                )
+
+            self.set("pending_action", json.dumps(pending, ensure_ascii=False))
+            await self._show_confirmation(status or message, summary)
+        except Exception as exc:
+            logger.exception("AI request failed")
+            await self._reply(
+                status or message,
+                "❌ <b>Ошибка</b>\n<code>" + html.escape(str(exc)[:350]) + "</code>"
             )
 
     @loader.command()
