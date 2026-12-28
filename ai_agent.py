@@ -586,7 +586,7 @@ class AIAgentMod(loader.Module):
                 await self._reply_ai_card(status or message, prompt, answer or "Модель не вернула ответ.")
                 return
 
-                allowed = {
+            allowed = {
                 "create_channel", "create_group", "send_message",
                 "pin_message", "unpin_message", "edit_message",
                 "forward_message", "set_chat_title",
@@ -653,9 +653,9 @@ class AIAgentMod(loader.Module):
                 return
             preview = {k: v for k, v in pending.items() if k != "time"}
             summary = (
-                "<b>" + labels[action] + "</b>\\n<blockquote expandable>"
+                "<b>" + labels[action] + "</b>\n<blockquote expandable>"
                 + html.escape(json.dumps(preview, ensure_ascii=False, indent=2))
-                + "</blockquote>\\nПодтверди только если все параметры верны."
+                + "</blockquote>\nПодтверди только если все параметры верны."
             )
             self.set("pending_action", json.dumps(pending, ensure_ascii=False))
             await self._show_confirmation(status or message, summary)
