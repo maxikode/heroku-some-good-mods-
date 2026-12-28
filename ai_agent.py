@@ -282,8 +282,25 @@ class AIAgentMod(loader.Module):
             "Секретные ключи не отображаются."
         )
 
+    def _is_owner_inline_call(self, call):
+        """Return True only when the callback was pressed by this userbot owner."""
+        clicker_id = getattr(getattr(call, "from_user", None), "id", None)
+        owner_id = getattr(self, "_tg_id", None)
+        try:
+            return clicker_id is not None and owner_id is not None and int(clicker_id) == int(owner_id)
+        except (TypeError, ValueError):
+            return False
+
+    async def _reject_foreign_click(self, call):
+        """Show Telegram's one-button alert to anyone except the owner."""
+        await call.answer("Это не ваша кнопка", show_alert=True)
+
     async def confirm_action(self, call):
-        """Inline callback: confirm the pending account action."""
+        """Inline callback: confirm only when the owner presses the button."""
+        if not self._is_owner_inline_call(call):
+            await self._reject_foreign_click(call)
+            return
+        await call.answer()
         saved = self.get("pending_action")
         if not saved:
             await call.edit(text="Это действие уже обработано или больше не доступно.")
@@ -325,7 +342,11 @@ class AIAgentMod(loader.Module):
             )
 
     async def cancel_action(self, call):
-        """Inline callback: cancel the pending account action."""
+        """Inline callback: cancel only when the owner presses the button."""
+        if not self._is_owner_inline_call(call):
+            await self._reject_foreign_click(call)
+            return
+        await call.answer()
         self.set("pending_action", None)
         await call.edit(text="Действие отменено.")
 
@@ -345,7 +366,10 @@ class AIAgentMod(loader.Module):
                 text=text,
                 message=status,
                 reply_markup=markup,
-                force_me=True,
+                # Let callbacks reach our handler so non-owners receive the
+                # requested "Это не ваша кнопка" alert instead of a generic denial.
+                manual_security=True,
+                force_me=False,
             )
         except Exception:
             logger.exception("Could not display inline confirmation form")
