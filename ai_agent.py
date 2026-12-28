@@ -73,6 +73,20 @@ class AIAgentMod(loader.Module):
 
     strings = {"name": "AIAgent"}
 
+    # Heroku discovers commands by introspecting every callable attribute,
+    # including inherited methods. Keep registration explicit so an inherited
+    # or framework-added method can never accidentally register as ".info".
+    @property
+    def heroku_commands(self):
+        return {
+            name: getattr(self, name)
+            for name in ("provider", "key", "moduls", "memory", "agentinfo", "ai")
+        }
+
+    @property
+    def commands(self):
+        return self.heroku_commands
+
     async def _reply(self, message: Message, text: str):
         try:
             return await message.respond(text, parse_mode="html", link_preview=False)
