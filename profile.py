@@ -57,11 +57,105 @@ class YourProfileMod(loader.Module):
 
     @loader.command()
     async def html_txt(self, message: Message):
-        """Convert a message with Telegram formatting/custom emoji to reusable HTML."""
+        """Convert Telegram entities in the command arguments into reusable HTML."""
         try:
-            # Heroku's helper preserves Telegram entities and serializes them as HTML,
-            # including premium custom emoji as <tg-emoji emoji-id=...>.
-            converted = utils.get_args_html(message).strip()
+            raw = message.raw_text or message.message or ""
+            match = re.match(r"^\\S+\\s+", raw)
+            if not match:
+                await self._reply(
+                    message,
+                    "Отправь текст после команды <code>.html_txt</code>.",
+                )
+                return
+
+            # Telegram entity offsets are UTF-16 code units, not Python character
+            # indexes. Build an exact map so emoji before/inside entities are safe.
+            prefix = raw[:match.end()]
+            body = raw[match.end():]
+            prefix_units = len(prefix.encode("utf-16-le")) // 2
+            body_units = len(body.encode("utf-16-le")) // 2
+
+            def utf16_to_index(value: str, offset: int) -> int:
+                units = 0
+                for index, char in enumerate(value):
+                    if units >= offset:
+                        return index
+                    units += 2 if ord(char) > 0xFFFF else 1
+                return len(value)
+
+            wrappers = {
+                "MessageEntityBold": ("<b>", "</b>"),
+                "MessageEntityItalic": ("<i>", "</i>"),
+                "MessageEntityUnderline": ("<u>", "</u>"),
+                "MessageEntityStrike": ("<s>", "</s>"),
+                "MessageEntitySpoiler": ('<tg-spoiler>', "</tg-spoiler>"),
+                "MessageEntityCode": ("<code>", "</code>"),
+                "MessageEntityPre": ("<pre>", "</pre>"),
+                "MessageEntityBlockquote": ("<blockquote>", "</blockquote>"),
+            }
+            events = {}
+            entities = getattr(message, "entities", None) or []
+            for entity in entities:
+                offset = int(getattr(entity, "offset", 0))
+                length = int(getattr(entity, "length", 0))
+                left = max(offset, prefix_units)
+                right = min(offset + length, prefix_units + body_units)
+                if right <= left:
+                    continue
+
+                begin = utf16_to_index(body, left - prefix_units)
+                finish = utf16_to_index(body, right - prefix_units)
+                if finish <= begin:
+                    continue
+
+                kind = type(entity).__name__
+                if kind == "MessageEntityCustomEmoji":
+                    emoji_id = getattr(entity, "document_id", None)
+                    if emoji_id is None:
+                        continue
+                    opening, closing = (
+                        f'<tg-emoji emoji-id="{int(emoji_id)}">',
+                        "</tg-emoji>",
+                    )
+                elif kind == "MessageEntityTextUrl":
+                    url = html.escape(str(getattr(entity, "url", "")), quote=True)
+                    opening, closing = f'<a href="{url}">', "</a>"
+                elif kind == "MessageEntityUrl":
+                    selected = body[begin:finish]
+                    safe_url = html.escape(selected, quote=True)
+                    opening, closing = f'<a href="{safe_url}">', "</a>"
+                elif kind == "MessageEntityEmail":
+                    selected = body[begin:finish]
+                    safe_url = html.escape("mailto:" + selected, quote=True)
+                    opening, closing = f'<a href="{safe_url}">', "</a>"
+                elif kind in wrappers:
+                    opening, closing = wrappers[kind]
+                else:
+                    continue
+
+                # Longer spans open first (outer formatting); shorter spans close first.
+                events.setdefault(begin, []).append((1, -(finish - begin), opening))
+                events.setdefault(finish, []).append((0, finish - begin, closing))
+
+            pieces = []
+            for index in range(len(body) + 1):
+                if index in events:
+                    for _, _, tag in sorted(events[index], key=lambda item: (item[0], item[1])):
+                        pieces.append(tag)
+                if index < len(body):
+                    pieces.append(html.escape(body[index]))
+
+            converted = "".join(pieces).strip()
+            if not converted:
+                await self._reply(message, "Не нашёл текста после команды.")
+                return
+
+            await self._reply(
+                message,
+                "<b>HTML-код:</b>\\n<pre>"
+                + html.escape(converted[:12000])
+                + "</pre>",
+            )
         except Exception as exc:
             logger.exception("Could not convert message entities to HTML")
             await self._reply(
@@ -69,24 +163,6 @@ class YourProfileMod(loader.Module):
                 "❌ Не удалось преобразовать сообщение: <code>"
                 + html.escape(str(exc)[:200]) + "</code>",
             )
-            return
-
-        if not converted:
-            await self._reply(
-                message,
-                "Отправь текст после команды <code>.html_txt</code>. "
-                "Можно использовать жирный, курсив, ссылки и премиум-эмодзи.",
-            )
-            return
-
-        # Put the converted source in a preformatted block so it is readable
-        # and can be copied without Telegram interpreting the tags.
-        await self._reply(
-            message,
-            "<b>HTML-код:</b>\\n<pre>"
-            + html.escape(converted[:12000])
-            + "</pre>",
-        )
 
     @loader.command()
     async def setprofile(self, message: Message):
