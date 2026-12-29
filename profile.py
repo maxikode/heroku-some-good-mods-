@@ -55,6 +55,138 @@ class YourProfileMod(loader.Module):
 
         return re.sub(r"\{(\w+)\}", replace, template)
 
+    def _tester_module(self):
+        """Return Heroku's built-in Tester module, which owns the .ping command."""
+        try:
+            tester = self.lookup("Tester")
+        except Exception:
+            logger.exception("Could not look up the built-in Tester module")
+            return None
+        if tester is None or not getattr(tester, "config", None):
+            return None
+        try:
+            tester.config["custom_message"]
+        except (KeyError, TypeError, AttributeError):
+            return None
+        return tester
+
+    def _is_profile_owner(self, message: Message) -> bool:
+        """Only accept profile/ping configuration from the account owner."""
+        sender_id = getattr(message, "sender_id", None)
+        owner_id = getattr(self, "tg_id", None)
+        return bool(getattr(message, "out", False)) and sender_id is not None and owner_id is not None and int(sender_id) == int(owner_id)
+
+    @loader.command()
+    async def setping(self, message: Message):
+        """[HTML template] | Set the built-in .ping response text."""
+        if not self._is_profile_owner(message):
+            await self._reply(message, "⛔ Настраивать ответ .ping может только владелец аккаунта.")
+            return
+
+        # Keep Telegram entities (including premium custom emoji) as HTML.
+        try:
+            template = utils.get_args_html(message).strip()
+        except (AttributeError, TypeError):
+            template = utils.get_args_raw(message).strip()
+
+        if not template:
+            await self._reply(
+                message,
+                "Укажи HTML-шаблон после команды. Пример:\n"
+                "<code>.setping &lt;tg-emoji emoji-id=5920515922505765329&gt;⚡️&lt;/tg-emoji&gt; "
+                "&lt;b&gt;𝙿𝚒𝚗𝚐: &lt;/b&gt;&lt;code&gt;{ping}&lt;/code&gt;&lt;b&gt; 𝚖𝚜 &lt;/b&gt;\n"
+                "&lt;tg-emoji emoji-id=5900104897885376843&gt;🕓&lt;/tg-emoji&gt;"
+                " &lt;b&gt;𝚄𝚙𝚝𝚒𝚖𝚎: &lt;/b&gt;&lt;code&gt;{uptime}&lt;/code&gt;</code>\n\n"
+                "Плейсхолдеры: <code>{ping}</code>, <code>{uptime}</code>, "
+                "<code>{ping_hint}</code>, <code>{hostname}</code>, "
+                "<code>{user}</code>, <code>{platform}</code>, <code>{img}</code>. "
+                "Другие стандартные плейсхолдеры Heroku тоже могут поддерживаться."
+            )
+            return
+
+        if len(template) > 3500:
+            await self._reply(message, "❌ Шаблон слишком длинный. Максимум — 3500 символов.")
+            return
+
+        try:
+            # Validate Python-style format braces without restricting Heroku's own placeholders.
+            import string
+            list(string.Formatter().parse(template))
+        except ValueError as exc:
+            await self._reply(
+                message,
+                "❌ Проверь фигурные скобки в шаблоне: <code>"
+                + html.escape(str(exc)[:200]) + "</code>",
+            )
+            return
+
+        if "{ping}" not in template or "{uptime}" not in template:
+            await self._reply(
+                message,
+                "❌ Добавь в шаблон оба обязательных плейсхолдера: "
+                "<code>{ping}</code> и <code>{uptime}</code>.",
+            )
+            return
+
+        tester = self._tester_module()
+        if tester is None:
+            await self._reply(
+                message,
+                "❌ Не найден встроенный модуль Tester или параметр custom_message. "
+                "Проверь, что встроенный модуль Tester загружен.",
+            )
+            return
+
+        try:
+            tester.config["custom_message"] = template
+            await self._reply(
+                message,
+                "✅ Пользовательский текст для <code>.ping</code> сохранён.\n"
+                "Настройка записана в конфигурацию встроенного модуля Tester.",
+            )
+        except Exception as exc:
+            logger.exception("Could not save custom .ping template")
+            await self._reply(
+                message,
+                "❌ Не удалось сохранить шаблон: <code>"
+                + html.escape(str(exc)[:250]) + "</code>",
+            )
+
+    @loader.command()
+    async def showping(self, message: Message):
+        """Show the current custom .ping response template."""
+        if not self._is_profile_owner(message):
+            await self._reply(message, "⛔ Смотреть настройки .ping может только владелец аккаунта.")
+            return
+        tester = self._tester_module()
+        if tester is None:
+            await self._reply(message, "❌ Встроенный модуль Tester не найден.")
+            return
+        template = str(tester.config["custom_message"] or "")
+        await self._reply(
+            message,
+            "📝 <b>Текущий шаблон .ping:</b>\n<pre>"
+            + html.escape(template[:6000]) + "</pre>",
+        )
+
+    @loader.command()
+    async def resetping(self, message: Message):
+        """Restore the default Heroku .ping response template."""
+        if not self._is_profile_owner(message):
+            await self._reply(message, "⛔ Сбрасывать настройки .ping может только владелец аккаунта.")
+            return
+        tester = self._tester_module()
+        if tester is None:
+            await self._reply(message, "❌ Встроенный модуль Tester не найден.")
+            return
+        tester.config["custom_message"] = (
+            '<tg-emoji emoji-id=5920515922505765329>⚡️</tg-emoji> '
+            '<b>𝙿𝚒𝚗𝚐: </b><code>{ping}</code><b> 𝚖𝚜 </b>\\n'
+            '<tg-emoji emoji-id=5900104897885376843>🕓</tg-emoji>'
+            '<b> 𝚄𝚙𝚝𝚒𝚖𝚎: </b><code>{uptime}</code>'
+        )
+        await self._reply(message, "↩️ Примерный шаблон с ⚡️ и 🕓 восстановлен.")
+
     @loader.command()
     async def setprofile(self, message: Message):
         """[text] | Save profile text. Reply to a photo/video to attach it."""
