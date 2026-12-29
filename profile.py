@@ -60,7 +60,7 @@ class YourProfileMod(loader.Module):
         """Convert Telegram entities in the command arguments into reusable HTML."""
         try:
             raw = message.raw_text or message.message or ""
-            match = re.match(r"^\\S+\\s+", raw)
+            match = re.match(r"^\S+\s+", raw)
             if not match:
                 await self._reply(
                     message,
