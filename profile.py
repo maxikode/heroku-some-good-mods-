@@ -141,15 +141,34 @@ class YourProfileMod(loader.Module):
                 events.setdefault(begin, []).append((1, -(finish - begin), opening))
                 events.setdefault(finish, []).append((0, finish - begin, closing))
 
-            pieces = []
-            for index in range(len(body) + 1):
-                if index in events:
-                    for _, _, tag in sorted(events[index], key=lambda item: (item[0], item[1])):
-                        pieces.append(tag)
-                if index < len(body):
-                    pieces.append(html.escape(body[index]))
+            # If the user pasted Telegram HTML literally (rather than sending
+            # formatted text/custom emoji), keep supported tags intact. Escape all
+            # other text so arbitrary HTML cannot be injected into the reply.
+            allowed_tag = re.compile(
+                r'</?(?:b|strong|i|em|u|s|strike|del|code|pre|blockquote|tg-spoiler)\\s*>'
+                r'|<tg-emoji\\s+emoji-id=["\\']\\d+["\\']\\s*>'
+                r'|<a\\s+href=["\\'][^"\\']+["\\']\\s*>',
+                re.IGNORECASE,
+            )
 
-            converted = "".join(pieces).strip()
+            if re.search(r'<\\s*(?:tg-emoji|pre|code|b|i|u|s|blockquote|a)\\b', body, re.IGNORECASE):
+                pieces = []
+                cursor = 0
+                for tag_match in allowed_tag.finditer(body):
+                    pieces.append(html.escape(body[cursor:tag_match.start()]))
+                    pieces.append(tag_match.group(0))
+                    cursor = tag_match.end()
+                pieces.append(html.escape(body[cursor:]))
+                converted = "".join(pieces).strip()
+            else:
+                pieces = []
+                for index in range(len(body) + 1):
+                    if index in events:
+                        for _, _, tag in sorted(events[index], key=lambda item: (item[0], item[1])):
+                            pieces.append(tag)
+                    if index < len(body):
+                        pieces.append(html.escape(body[index]))
+                converted = "".join(pieces).strip()
             if not converted:
                 await self._reply(message, "Не нашёл текста после команды.")
                 return
