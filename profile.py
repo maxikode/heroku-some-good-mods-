@@ -110,7 +110,11 @@ class YourProfileMod(loader.Module):
 
                 kind = type(entity).__name__
                 if kind == "MessageEntityCustomEmoji":
+                    # Telethon/Heroku versions may expose the custom emoji ID
+                    # under different attribute names.
                     emoji_id = getattr(entity, "document_id", None)
+                    if emoji_id is None:
+                        emoji_id = getattr(entity, "custom_emoji_id", None)
                     if emoji_id is None:
                         continue
                     opening, closing = (
